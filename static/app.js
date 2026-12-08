@@ -1180,14 +1180,18 @@
       const familyLabel = REAL_FAMILY_NAME[g.family] || (g.family === 'other' ? '其他 Real E2E' : g.family);
       for (const item of g.items) {
         const byDay = new Map();
+        const byRunId = new Map();
         for (const pt of item.points) {
           const dy = scoreDay(pt.created_at);
           if (!dy) continue;
           daySet.add(dy);
           byDay.set(dy, pt);
-          if (pt.run_id) scoreRunIds.add(String(pt.run_id));
+          if (pt.run_id) {
+            byRunId.set(String(pt.run_id), pt);
+            scoreRunIds.add(String(pt.run_id));
+          }
         }
-        realCases.push({ id: `case:${item.name}`, short: item.name, name: item.name, group: familyLabel, family: g.family, spec: item.spec, points: item.points, byDay });
+        realCases.push({ id: `case:${item.name}`, short: item.name, name: item.name, group: familyLabel, family: g.family, spec: item.spec, points: item.points, byDay, byRunId });
       }
     }
 
@@ -1265,8 +1269,7 @@
       const r = runByDay.get(dy);
       const recs = (STATE.e2e?.records || []).filter((er) => er?.status === 'ready' && er.reports?.length);
       if (r?.run_id) {
-        const exact = recs.find((er) => String(er.run_id) === String(r.run_id));
-        if (exact) return exact;
+        return recs.find((er) => String(er.run_id) === String(r.run_id)) || null;
       }
       return recs.find((er) => isNightlyE2eRec(er) && scoreDay(er.created_at) === dy) || null;
     };
@@ -1293,8 +1296,20 @@
     if (activeDay && activeRun) runByDay.set(activeDay, activeRun);
     if (activeRun?.run_id) loadNightlyRunJobs(activeRun.run_id, activeRun.attempt || 1);
 
+    const casePointForDay = (c, dy) => {
+      const r = runByDay.get(dy);
+      if (r?.run_id) {
+        const exact = c.byRunId?.get(String(r.run_id));
+        if (exact) return exact;
+        const pt = c.byDay.get(dy);
+        if (pt && pt.run_id && String(pt.run_id) !== String(r.run_id)) return null;
+        return pt || null;
+      }
+      return c.byDay.get(dy) || null;
+    };
+
     const caseDayStatus = (c, dy) => {
-      const pt = c.byDay.get(dy);
+      const pt = casePointForDay(c, dy);
       if (!pt) return 'empty';
       if (pt.delivery === 'failed') return 'bad';
       if (['error', 'failed'].includes(pt.quality_status)) return 'warn';
@@ -1480,7 +1495,7 @@
     // 3) Bottom Smart Inspector
     let inspectorHtml = `<div class="muted">${empty('点击上方任意方块查看详情')}</div>`;
     if (selected && selected.kind === 'case') {
-      const pt = selected.byDay.get(activeDay) || null;
+      const pt = casePointForDay(selected, activeDay) || null;
       const latestPt = pt || selected.points.at(-1) || null;
       const st = selected.status;
       const stBadge = st === 'bad' ? badge('✕ 交付失败', 'bad') : st === 'warn' ? badge('▲ 评分异常', 'warn') : st === 'good' ? badge('✓ 交付通过', 'good') : badge('当日未运行', '');
@@ -1500,7 +1515,7 @@
       // Dated status strip (only dates with recorded data for this case)
       const datedDots = runDays.map((dy) => {
         const dst = caseDayStatus(selected, dy), cur = dy === activeDay;
-        const p = selected.byDay.get(dy);
+        const p = casePointForDay(selected, dy);
         const mk = dst === 'bad' ? '✕' : dst === 'warn' ? '▲' : dst === 'good' ? '✓' : '−';
         const scoresTxt = (p?.metrics || []).map((m) => `${m.label} ${scoreText(m)}`).join(' · ');
         const desc = `${dy} · ${REAL_STATUS[realStatus(p.delivery)]} · ${qualityName(p.quality_status)}${scoresTxt ? ` · ${scoresTxt}` : ''} · 耗时 ${msText(p.duration_ms)} · run #${p.run_id}`;
@@ -1657,7 +1672,7 @@
       let rPassed = 0, rDeliveryPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0;
       const aiVals = [];
       for (const c of realCases) {
-        const pt = c.byDay.get(dy);
+        const pt = casePointForDay(c, dy);
         if (!pt) continue;
         const qualBad = ['error', 'failed'].includes(pt.quality_status);
         if (pt.delivery === 'passed') rDeliveryPassed += 1;
@@ -1828,7 +1843,7 @@
     // 1.8) Nightly current issues & skipped/unrun focus panel (placed above panoramic wall)
     const ngwFailed = [], ngwFlaky = [], ngwSkipped = [];
     for (const c of realCases) {
-      const pt = c.byDay.get(activeDay);
+      const pt = casePointForDay(c, activeDay);
       if (!pt) {
         ngwSkipped.push({
           badgeText: '未运行', tone: 'warn', cardCls: 'flaky',
