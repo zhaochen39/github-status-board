@@ -223,7 +223,15 @@ def build_snapshot(sync):
             prefix = "issues:" + field + ":"
             counts[f"{label}_{days}d"] = sum(v for k, v in history.aggregate.items() if k.startswith(prefix) and k[len(prefix):] >= lo)
     labels = {label["name"]: label for issue in open_issues for label in issue.get("labels", [])}
-    issues = summarize_issues(open_issues, closed_issues, list(labels.values()), counts, cfg)
+    catalog = None
+    if getattr(sync, "gh", None) is not None:
+        try:
+            fetched = sync.gh.paginate(f"/repos/{cfg.repo}/labels", max_pages=2)
+            if isinstance(fetched, list) and fetched:
+                catalog = fetched
+        except Exception:
+            catalog = None
+    issues = summarize_issues(open_issues, closed_issues, catalog if catalog is not None else list(labels.values()), counts, cfg)
     prs = summarize_prs(open_prs, closed_prs, cfg, midnight)
     # The ordinary tabs/board show current work; archived objects are retrieved
     # by shard in History. Never prune canonical records when creating previews.

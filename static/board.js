@@ -177,7 +177,7 @@
   const REVIEW = { APPROVED: ['已批准', 'good'], CHANGES_REQUESTED: ['需修改', 'bad'], REVIEW_REQUIRED: ['待评审', 'warn'], NONE: ['无评审', ''] };
   const COLOR_VAR = (c) => (c && /^s[1-8]$/.test(c) ? `var(--${c})` : c === 'critical' ? 'var(--critical)' : c === 'serious' ? 'var(--serious)' : c === 'warning' ? 'var(--warning)' : 'var(--muted)');
 
-  const B = { data: null, error: null, loading: false, snapshotAt: null, scope: 'issue', prefsBy: { issue: loadPrefs('issue'), pr: loadPrefs('pr') }, drag: null, drawer: null, details: {}, historyOpen: false, scroll: new Map() };
+  const B = { data: null, error: null, loading: false, snapshotAt: null, scope: 'issue', prefsBy: { issue: loadPrefs('issue'), pr: loadPrefs('pr') }, drag: null, drawer: null, details: {}, repoLabels: null, repoLabelsLoading: false, historyOpen: false, scroll: new Map() };
   // The page that mounted the board owns the filters and grouping in use.
   Object.defineProperty(B, 'prefs', { get: () => B.prefsBy[B.scope] });
 
@@ -397,7 +397,32 @@
   }, true);
 
   // ------------------------------------------------------------ drawer
-  function openDrawer(id) { B.drawer = id; renderDrawer(); if (!B.details[id]) loadDetail(id); }
+  async function loadRepoLabels({ force = false } = {}) {
+    const repo = B.data?.repo;
+    if (!repo || B.repoLabelsLoading || (B.repoLabels && !force)) return;
+    B.repoLabelsLoading = true;
+    try {
+      const token = getGhToken();
+      const headers = token ? ghHeaders(token) : { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+      const all = [];
+      for (let page = 1; page <= 3; page++) {
+        const r = await fetch(`https://api.github.com/repos/${repo}/labels?per_page=100&page=${page}`, { headers });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const batch = await r.json();
+        if (!Array.isArray(batch) || !batch.length) break;
+        for (const l of batch) if (l?.name) all.push(l.name);
+        if (batch.length < 100) break;
+      }
+      B.repoLabels = [...new Set(all)].sort((a, b) => a.localeCompare(b));
+      if (B.drawer) renderDrawer();
+      if (force) setGhStatus(`✓ 已从 GitHub 同步 ${B.repoLabels.length} 个仓库标签`, 'ok');
+    } catch (err) {
+      if (force) setGhStatus(`刷新仓库标签失败：${err.message}`, 'err');
+    } finally {
+      B.repoLabelsLoading = false;
+    }
+  }
+  function openDrawer(id) { B.drawer = id; renderDrawer(); if (!B.details[id]) loadDetail(id); if (getGhToken() && !B.repoLabels) loadRepoLabels(); }
   function closeDrawer() { B.drawer = null; $('#drawer').classList.add('hidden'); }
   async function loadDetail(id) {
     const [kind, num] = id.split(':');
@@ -429,19 +454,31 @@
         const curAssignee = (i.assignees || [])[0] || '';
         const curPriorityLabel = ghPriorityFromLabels(i.labels) || (i.priority ? `priority:${i.priority}` : '');
         const curNonPriorityLabels = (i.labels || []).map((l) => (typeof l === 'string' ? l : l?.name || '')).filter((nm) => nm && !isPriorityLabel(nm));
-        const allLabelCandidates = [...new Set([...(d.facets.labels || []), ...curNonPriorityLabels])].filter((nm) => nm && !isPriorityLabel(nm)).sort((a, b) => a.localeCompare(b));
+        const curLabelSet = new Set(curNonPriorityLabels.map((nm) => nm.toLowerCase()));
+        const snapIssues = H.snapshot()?.sections?.issues?.data;
+        const snapCatalog = snapIssues?.label_catalog?.length
+          ? snapIssues.label_catalog
+          : [...(snapIssues?.labels || []).map((l) => l.name), ...(snapIssues?.unused_labels || [])];
+        const rawCatalog = (B.repoLabels && B.repoLabels.length)
+          ? B.repoLabels
+          : (d.facets.repo_labels && d.facets.repo_labels.length ? d.facets.repo_labels : (snapCatalog.length ? snapCatalog : (d.facets.labels || [])));
+        const hasP3InRepo = rawCatalog.some((nm) => String(nm).toLowerCase() === 'priority:p3');
+        const priorityOptions = ['priority:P0', 'priority:P1', 'priority:P2', ...((hasP3InRepo || curPriorityLabel.toLowerCase() === 'priority:p3') ? ['priority:P3'] : [])];
+        const allLabelCandidates = [...new Set(rawCatalog)]
+          .filter((nm) => nm && !isPriorityLabel(nm) && !curLabelSet.has(nm.toLowerCase()))
+          .sort((a, b) => a.localeCompare(b));
         const peopleCandidates = [...new Set([...(d.facets.assignees || []), ...(d.facets.authors || []), ...Object.keys(aliasMap), ...(curAssignee ? [curAssignee] : [])])].filter(Boolean).sort((a, b) => a.localeCompare(b));
         const optText = (u) => (aliasMap[u] && aliasMap[u] !== u ? `${aliasMap[u]} (${u})` : u);
         return `<div class="gh-sync-box">
           <div class="gh-sync-head"><strong>同步到 GitHub Issue</strong><span class="muted small">直接回写到 GitHub（不走本地缓存）</span></div>
           <div class="field-grid">
             <label>完成时间<input type="date" data-ghfield="due" value="${esc(i.target_completion_date || '')}"></label>
-            <label>优先级<select data-ghfield="priority"><option value=""${curPriorityLabel ? '' : ' selected'}>（无）</option>${['priority:P0', 'priority:P1', 'priority:P2', 'priority:P3'].map((p) => `<option value="${p}"${curPriorityLabel.toLowerCase() === p.toLowerCase() ? ' selected' : ''}>${p}</option>`).join('')}</select></label>
+            <label>优先级<select data-ghfield="priority"><option value=""${curPriorityLabel ? '' : ' selected'}>（无）</option>${priorityOptions.map((p) => `<option value="${p}"${curPriorityLabel.toLowerCase() === p.toLowerCase() ? ' selected' : ''}>${p}</option>`).join('')}</select></label>
             <label>选择指派人<select data-ghfield="assignee-pick"><option value=""${curAssignee ? '' : ' selected'}>（未指派）</option>${peopleCandidates.map((u) => `<option value="${esc(u)}"${u.toLowerCase() === curAssignee.toLowerCase() ? ' selected' : ''}>${esc(optText(u))}</option>`).join('')}</select></label>
             <label>指派人（仅限 1 人，可手改）<input type="text" data-ghfield="assignees" value="${esc(curAssignee)}" placeholder="单个 GitHub 用户名，留空=未指派"></label>
           </div>
           <div class="gh-labels-editor">
-            <div class="gh-labels-head"><span>标签（不含优先级）</span><select data-ghfield="label-pick"><option value="">+ 添加标签…</option>${allLabelCandidates.map((nm) => `<option value="${esc(nm)}">${esc(nm)}</option>`).join('')}</select></div>
+            <div class="gh-labels-head"><span>标签（不含优先级）</span><span class="gh-labels-tools"><select data-ghfield="label-pick"><option value="">+ 添加标签…</option>${allLabelCandidates.map((nm) => `<option value="${esc(nm)}">${esc(nm)}</option>`).join('')}</select><button type="button" class="btn small" data-baction="gh-refresh-labels"${tip('从 GitHub 拉取仓库最新完整标签目录')}>↻</button></span></div>
             <div id="gh-labels-list" class="gh-labels-list">${curNonPriorityLabels.length ? curNonPriorityLabels.map(ghLabelPillHtml).join('') : '<span class="muted small" data-gh-labels-empty>无其他标签</span>'}</div>
           </div>
           <div class="gh-sync-actions">
@@ -654,12 +691,14 @@
     else if (a === 'add-status') $('#status-rows').insertAdjacentHTML('beforeend', `<tr data-orig=""><td><input name="name" placeholder="新列" required maxlength="40"></td><td><select name="color">${['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8'].map((c) => `<option value="${c}">${c}</option>`).join('')}</select></td><td><input name="limit" type="number" min="0" placeholder="无" size="4"></td><td><input name="description" placeholder="说明"></td><td class="row-actions"><button type="button" data-srow="up">↑</button><button type="button" data-srow="down">↓</button><button type="button" data-srow="del" class="danger">删除</button></td></tr>`);
     else if (a === 'add-alias') $('#alias-rows').insertAdjacentHTML('beforeend', '<tr><td><input name="alias-login" placeholder="login"></td><td><input name="alias-name" placeholder="显示名"></td><td class="row-actions"><button type="button" data-srow="del" class="danger">删除</button></td></tr>');
     else if (a === 'gh-sync-issue') syncIssueToGitHub();
+    else if (a === 'gh-refresh-labels') loadRepoLabels({ force: true });
     else if (a === 'gh-save-token') {
       const val = ($('#gh-token-input')?.value || '').trim();
       if (!val) { setGhStatus('请输入 Token 后再保存。', 'err'); return; }
       setGhToken(val);
       renderDrawer();
       setGhStatus('✓ Token 已保存到本浏览器（不会上传）。', 'ok');
+      loadRepoLabels({ force: true });
     } else if (a === 'gh-clear-token') {
       setGhToken('');
       renderDrawer();

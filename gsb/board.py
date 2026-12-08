@@ -257,7 +257,7 @@ class BoardStore:
                 "rules": self.state["rules"],
                 "columns": self._columns(items),
                 "items": items,
-                "facets": self._facets(items),
+                "facets": self._facets(items, snapshot),
                 "aliases": self.state["aliases"],
                 "history": list(reversed(self.state["history"][-40:])),
                 "updated_at": self.state["updated_at"],
@@ -377,11 +377,17 @@ class BoardStore:
             columns.insert(0, {"name": None, "label": "未分类", "count": len(orphans), "items": [c["id"] for c in orphans]})
         return columns
 
-    def _facets(self, items: list[dict]) -> dict:
+    def _facets(self, items: list[dict], snapshot: dict | None = None) -> dict:
         def uniq(values):
             return sorted({v for v in values if v}, key=str.casefold)
+        issues_data = (((snapshot or {}).get("sections") or {}).get("issues") or {}).get("data") or {}
+        catalog = issues_data.get("label_catalog") or (
+            [l.get("name") for l in (issues_data.get("labels") or []) if isinstance(l, dict)]
+            + list(issues_data.get("unused_labels") or [])
+        )
         return {
             "labels": uniq(l["name"] for i in items for l in i["labels"]),
+            "repo_labels": uniq(catalog),
             "areas": uniq(a for i in items for a in (i.get("areas") or [])),
             "sources": uniq(s for i in items for s in (i.get("sources") or [])),
             "channels": uniq(c for i in items for c in (i.get("channels") or [])),

@@ -241,6 +241,7 @@ def summarize_issues(issues, closed_recent, catalog, counts, cfg, notes=None, tr
         "no_response_count": len(no_response),
         "labels": labels,
         "unused_labels": unused_labels,
+        "label_catalog": sorted(name for name in color_of if name),
         "aging": aging,
         "assignee_load": [{"login": k, "count": v} for k, v in assignee_load.most_common()],
         "milestones": [{"name": k, "count": v} for k, v in milestone_load.most_common()],
