@@ -859,7 +859,7 @@
     ], d.job_health, { emptyText: '没有可统计的 job' })}</div>`;
     // Keep the run table within the displayed lanes, without a fallback list for hidden categories.
     const visibleIds = new Set((L?.lanes || []).filter((lane) => Object.hasOwn(LANE_SOURCE, lane.key)).flatMap((lane) => lane.days.flatMap((runs) => runs.map((r) => r.id))));
-    const recent = d.recent_runs.filter((r) => visibleIds.has(r.id));
+    const recent = d.recent_runs.filter((r) => r._live || visibleIds.has(r.id));
     const branches = [...new Set(recent.map((r) => r.branch))];
     const f = STATE.filters;
     const runs = f.runBranch ? recent.filter((r) => r.branch === f.runBranch) : recent;
@@ -4490,22 +4490,31 @@
           if (batch.length < 100) break;
         }
         const closedRaw = await liveGhGet(`https://api.github.com/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50&page=1`).catch(() => []);
-        const toPr = (p) => ({
-          number: p.number, title: p.title, url: p.html_url, state: p.state, draft: !!p.draft,
-          author: p.user?.login || null,
-          labels: (p.labels || []).map((l) => ({ name: l.name, color: l.color || '' })),
-          assignees: (p.assignees || []).map((a) => a.login).filter(Boolean),
-          comments: p.comments || 0, created_at: p.created_at, updated_at: p.updated_at,
-          closed_at: p.closed_at || null, merged_at: p.merged_at || null,
-          head: p.head?.ref || null, base: p.base?.ref || null,
-          age_days: daysSinceIso(p.created_at), idle_days: daysSinceIso(p.updated_at),
-          linked_issues: [], review_decision: null, ci: null,
-        });
+        const secData = (snap.sections.prs ||= { status: 'ok', data: {} }).data;
+        const prevPrByNum = new Map([...(secData.items || []), ...(secData.recent_merged || []), ...(secData.recent_closed_unmerged || [])].map((p) => [p.number, p]));
+        const toPr = (p) => {
+          const prev = prevPrByNum.get(p.number) || {};
+          return {
+            ...prev,
+            number: p.number, title: p.title, url: p.html_url, state: p.state, draft: !!p.draft,
+            author: p.user?.login || null,
+            labels: (p.labels || []).map((l) => ({ name: l.name, color: l.color || '' })),
+            assignees: (p.assignees || []).map((a) => a.login).filter(Boolean),
+            comments: p.comments ?? prev.comments ?? 0, created_at: p.created_at, updated_at: p.updated_at,
+            closed_at: p.closed_at || null, merged_at: p.merged_at || null,
+            head: p.head?.ref || null, base: p.base?.ref || null,
+            age_days: daysSinceIso(p.created_at), idle_days: daysSinceIso(p.updated_at),
+            linked_issues: prev.linked_issues || [],
+            review_decision: prev.review_decision || 'NONE',
+            mergeable: prev.mergeable || 'UNKNOWN',
+            ci: prev.ci && typeof prev.ci === 'object' ? prev.ci : { state: null, checks: [] },
+          };
+        };
         const openPrs = openRaw.map(toPr);
         const closedPrs = (Array.isArray(closedRaw) ? closedRaw : []).map(toPr);
-        const secData = (snap.sections.prs ||= { status: 'ok', data: {} }).data;
         secData.items = openPrs;
         secData.open_count = openPrs.length;
+        secData.draft_count = openPrs.filter((p) => p.draft).length;
         secData.preview_total = openPrs.length;
         secData.recent_merged = closedPrs.filter((p) => p.merged_at);
         secData.recent_closed_unmerged = closedPrs.filter((p) => !p.merged_at);
@@ -4533,16 +4542,31 @@
       } else if (tabKey === 'ci') {
         const res = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs?per_page=50`);
         const runs = (res.workflow_runs || []).map((r) => ({
-          id: r.id, name: r.name, event: r.event, status: r.status, conclusion: r.conclusion,
-          branch: r.head_branch, sha: r.head_sha, created_at: r.created_at,
+          id: r.id, name: r.name, title: r.display_title || r.name, event: r.event,
+          status: r.status, conclusion: r.conclusion,
+          branch: r.head_branch, sha: (r.head_sha || '').slice(0, 12), created_at: r.created_at,
           started_at: r.run_started_at || r.created_at, updated_at: r.updated_at,
           url: r.html_url, actor: r.actor?.login || null,
           duration_s: r.run_started_at && r.updated_at ? Math.max(0, Math.round((Date.parse(r.updated_at) - Date.parse(r.run_started_at)) / 1000)) : null,
+          _live: true,
         }));
         const ciSec = lineSection(snap, 'ci');
         if (ciSec?.data) {
-          ciSec.data.recent_runs = runs;
-          if (Array.isArray(ciSec.data.recent)) ciSec.data.recent = runs.slice(0, 20);
+          const d = ciSec.data;
+          const byId = new Map(runs.map((r) => [r.id, r]));
+          const prevRuns = (d.recent_runs || []).filter((r) => !byId.has(r.id));
+          d.recent_runs = [...runs, ...prevRuns];
+          if (Array.isArray(d.workflows)) {
+            for (const wf of d.workflows) {
+              const latestWfRun = runs.find((r) => r.name === wf.name);
+              if (latestWfRun) wf.last_run = latestWfRun;
+            }
+          }
+          const defBranch = d.default_branch || 'main';
+          const latestMainRun = runs.find((r) => r.branch === defBranch && (r.event === 'push' || r.event === 'workflow_dispatch'));
+          if (latestMainRun && d.latest_main && latestMainRun.id !== d.latest_main.run?.id) {
+            d.latest_main = { run: latestMainRun, jobs: d.latest_main.jobs || [] };
+          }
         }
         LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已从 GitHub 实时拉取 ${runs.length} 条最新 CI 运行记录（${nowLabel}）` };
       } else {
