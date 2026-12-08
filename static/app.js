@@ -4369,6 +4369,200 @@
     });
   }
 
+  // ------------------------------------------------------------ per-tab live GitHub refresh
+  const LIVE_REFRESH = {};
+  const LIVE_REFRESH_LABELS = {
+    issues: '从 GitHub 实时刷新 Issue',
+    prs: '从 GitHub 实时刷新 PR',
+    ci: '从 GitHub 实时刷新 CI',
+    tests: '实时刷新 E2E 与最新运行',
+    perf: '实时刷新性能快照与最新运行',
+  };
+  function liveRefreshBar(tabKey) {
+    const st = LIVE_REFRESH[tabKey] || {};
+    const label = LIVE_REFRESH_LABELS[tabKey] || '从 GitHub 实时刷新';
+    return `<div class="live-refresh-bar">
+      <button type="button" class="btn small" data-live-refresh="${tabKey}"${st.loading ? ' disabled' : ''}>${st.loading ? '拉取中…' : `↻ ${label}`}</button>
+      <span class="live-refresh-msg ${st.tone || ''}">${esc(st.message || '')}</span>
+    </div>`;
+  }
+  function liveGhHeaders() {
+    const h = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+    try {
+      const tok = (localStorage.getItem('gsb.github.pat.v1') || '').trim();
+      if (tok) h.Authorization = `Bearer ${tok}`;
+    } catch (e) { /* n/a */ }
+    return h;
+  }
+  async function liveGhGet(url) {
+    const r = await fetch(url, { headers: liveGhHeaders() });
+    if (!r.ok) {
+      const d = await r.json().catch(() => ({}));
+      throw new Error(r.status === 403 ? 'GitHub API 限流或无权限（可先在 Issue 抽屉配置 PAT）' : (d.message || `HTTP ${r.status}`));
+    }
+    return r.json();
+  }
+  function parseCompletionDateLive(body) {
+    const m = String(body || '').match(/(?:^|\n)#{2,4}\s*(?:Target Completion Date(?:\s*\(完成时间\))?|完成时间)\s*\r?\n+\s*(\d{4}-\d{2}-\d{2})\b/i);
+    return m ? m[1] : null;
+  }
+  function daysSinceIso(iso) {
+    if (!iso) return null;
+    const ms = Date.now() - Date.parse(iso);
+    return Number.isFinite(ms) ? Math.max(0, Math.round((ms / 86400000) * 10) / 10) : null;
+  }
+  async function runLiveRefresh(tabKey) {
+    const snap = STATE.snap;
+    const repo = snap?.repo;
+    if (!snap || !repo) return;
+    LIVE_REFRESH[tabKey] = { loading: true, tone: '', message: '正在从 GitHub 拉取最新数据…' };
+    renderTabs();
+    const nowLabel = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    try {
+      if (tabKey === 'issues') {
+        const openRaw = [];
+        for (let page = 1; page <= 5; page++) {
+          const batch = await liveGhGet(`https://api.github.com/repos/${repo}/issues?state=open&sort=updated&direction=desc&per_page=100&page=${page}`);
+          if (!Array.isArray(batch) || !batch.length) break;
+          for (const it of batch) if (!it.pull_request) openRaw.push(it);
+          if (batch.length < 100) break;
+        }
+        const since30 = new Date(Date.now() - 30 * 86400000).toISOString();
+        const closedBatch = await liveGhGet(`https://api.github.com/repos/${repo}/issues?state=closed&since=${encodeURIComponent(since30)}&sort=updated&direction=desc&per_page=50&page=1`).catch(() => []);
+        const closedRaw = Array.isArray(closedBatch) ? closedBatch.filter((it) => !it.pull_request && it.closed_at) : [];
+        const labelBatch = await liveGhGet(`https://api.github.com/repos/${repo}/labels?per_page=100&page=1`).catch(() => []);
+        const toSlim = (it) => {
+          const body = String(it.body || '').slice(0, 1200);
+          return {
+            number: it.number, title: it.title, url: it.html_url, state: it.state,
+            author: it.user?.login || null,
+            labels: (it.labels || []).map((l) => ({ name: l.name, color: l.color || '' })),
+            assignees: (it.assignees || []).map((a) => a.login).filter(Boolean),
+            milestone: it.milestone?.title || null, comments: it.comments || 0,
+            created_at: it.created_at, updated_at: it.updated_at, closed_at: it.closed_at || null,
+            target_completion_date: parseCompletionDateLive(it.body),
+            age_days: daysSinceIso(it.created_at), idle_days: daysSinceIso(it.updated_at),
+            body,
+          };
+        };
+        const openIssues = openRaw.map(toSlim);
+        const closedIssues = closedRaw.map(toSlim);
+        const secData = (snap.sections.issues ||= { status: 'ok', data: {} }).data;
+        secData.items = openIssues;
+        secData.open_count = openIssues.length;
+        secData.preview_total = openIssues.length;
+        secData.closed_recent = closedIssues;
+        secData.recent = [...openIssues].sort((a, b) => (b.updated_at || '').localeCompare(a.updated_at || '')).slice(0, 15);
+        if (Array.isArray(labelBatch) && labelBatch.length) {
+          const catalog = [...new Set(labelBatch.map((l) => l.name).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+          secData.label_catalog = catalog;
+          if (snap.board?.facets) snap.board.facets.repo_labels = catalog;
+        }
+        if (snap.board?.items) {
+          const existingById = new Map(snap.board.items.map((x) => [x.id, x]));
+          const prItems = snap.board.items.filter((x) => x.kind !== 'issue');
+          const issueBoardItems = [...openIssues, ...closedIssues].map((it) => {
+            const id = `issue:${it.number}`;
+            const prev = existingById.get(id) || {};
+            return {
+              ...prev,
+              id, kind: 'issue', number: it.number, title: it.title, url: it.url, state: it.state,
+              author: it.author, labels: it.labels, assignees: it.assignees, milestone: it.milestone,
+              comments: it.comments, created_at: it.created_at, updated_at: it.updated_at, closed_at: it.closed_at,
+              target_completion_date: it.target_completion_date, age_days: it.age_days, idle_days: it.idle_days,
+              linked: prev.linked || [], draft: false, review_decision: null, ci_state: null, merged: false,
+            };
+          });
+          snap.board.items = [...issueBoardItems, ...prItems];
+        }
+        snap.details ||= {};
+        for (const it of [...openIssues, ...closedIssues]) {
+          const id = `issue:${it.number}`;
+          snap.details[id] = { ...(snap.details[id] || { cross_references: [] }), body: it.body };
+        }
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已从 GitHub 实时拉取 ${openIssues.length} 条开放 Issue + ${closedIssues.length} 条近期关闭（${nowLabel}）` };
+      } else if (tabKey === 'prs') {
+        const openRaw = [];
+        for (let page = 1; page <= 3; page++) {
+          const batch = await liveGhGet(`https://api.github.com/repos/${repo}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`);
+          if (!Array.isArray(batch) || !batch.length) break;
+          openRaw.push(...batch);
+          if (batch.length < 100) break;
+        }
+        const closedRaw = await liveGhGet(`https://api.github.com/repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=50&page=1`).catch(() => []);
+        const toPr = (p) => ({
+          number: p.number, title: p.title, url: p.html_url, state: p.state, draft: !!p.draft,
+          author: p.user?.login || null,
+          labels: (p.labels || []).map((l) => ({ name: l.name, color: l.color || '' })),
+          assignees: (p.assignees || []).map((a) => a.login).filter(Boolean),
+          comments: p.comments || 0, created_at: p.created_at, updated_at: p.updated_at,
+          closed_at: p.closed_at || null, merged_at: p.merged_at || null,
+          head: p.head?.ref || null, base: p.base?.ref || null,
+          age_days: daysSinceIso(p.created_at), idle_days: daysSinceIso(p.updated_at),
+          linked_issues: [], review_decision: null, ci: null,
+        });
+        const openPrs = openRaw.map(toPr);
+        const closedPrs = (Array.isArray(closedRaw) ? closedRaw : []).map(toPr);
+        const secData = (snap.sections.prs ||= { status: 'ok', data: {} }).data;
+        secData.items = openPrs;
+        secData.open_count = openPrs.length;
+        secData.preview_total = openPrs.length;
+        secData.recent_merged = closedPrs.filter((p) => p.merged_at);
+        secData.recent_closed_unmerged = closedPrs.filter((p) => !p.merged_at);
+        if (snap.board?.items) {
+          const existingById = new Map(snap.board.items.map((x) => [x.id, x]));
+          const issueItems = snap.board.items.filter((x) => x.kind !== 'pr');
+          const prBoardItems = [...openPrs, ...closedPrs].map((p) => {
+            const id = `pr:${p.number}`;
+            const prev = existingById.get(id) || {};
+            const merged = !!p.merged_at;
+            return {
+              ...prev,
+              id, kind: 'pr', number: p.number, title: p.title, url: p.url,
+              state: p.state === 'closed' || merged ? 'closed' : 'open',
+              author: p.author, labels: p.labels, assignees: p.assignees, milestone: null,
+              comments: p.comments, created_at: p.created_at, updated_at: p.updated_at,
+              closed_at: p.merged_at || p.closed_at, target_completion_date: null,
+              age_days: p.age_days, idle_days: p.idle_days, draft: p.draft, merged,
+              head: p.head, base: p.base, linked: prev.linked || [],
+            };
+          });
+          snap.board.items = [...issueItems, ...prBoardItems];
+        }
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已从 GitHub 实时拉取 ${openPrs.length} 条开放 PR + ${closedPrs.length} 条近期关闭（${nowLabel}）` };
+      } else if (tabKey === 'ci') {
+        const res = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs?per_page=50`);
+        const runs = (res.workflow_runs || []).map((r) => ({
+          id: r.id, name: r.name, event: r.event, status: r.status, conclusion: r.conclusion,
+          branch: r.head_branch, sha: r.head_sha, created_at: r.created_at,
+          started_at: r.run_started_at || r.created_at, updated_at: r.updated_at,
+          url: r.html_url, actor: r.actor?.login || null,
+          duration_s: r.run_started_at && r.updated_at ? Math.max(0, Math.round((Date.parse(r.updated_at) - Date.parse(r.run_started_at)) / 1000)) : null,
+        }));
+        const ciSec = lineSection(snap, 'ci');
+        if (ciSec?.data) {
+          ciSec.data.recent_runs = runs;
+          if (Array.isArray(ciSec.data.recent)) ciSec.data.recent = runs.slice(0, 20);
+        }
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已从 GitHub 实时拉取 ${runs.length} 条最新 CI 运行记录（${nowLabel}）` };
+      } else {
+        const freshSnap = await fetchJson(`./data/snapshot.json?ts=${Date.now()}`);
+        if (freshSnap) STATE.snap = freshSnap;
+        const res = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs?per_page=20`).catch(() => null);
+        const pattern = tabKey === 'perf' ? /perf|nightly|release/i : /e2e|nightly|release/i;
+        const latestRun = (res?.workflow_runs || []).find((r) => pattern.test(r.name || ''));
+        const extra = latestRun
+          ? `；GitHub 最新相关运行「${latestRun.name}」#${latestRun.run_number}（${latestRun.conclusion || latestRun.status}，${ago(latestRun.updated_at)}）`
+          : '';
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已重新拉取最新快照（${nowLabel}）${extra}` };
+      }
+      renderAll();
+    } catch (err) {
+      LIVE_REFRESH[tabKey] = { loading: false, tone: 'err', message: `实时刷新失败：${err.message}` };
+      renderTabs();
+    }
+  }
+
   function renderTabs() {
     const snap = STATE.snap;
     const render = (id, fn) => { const el = $(`#tab-${id}`); if (el) el.innerHTML = fn(); };
@@ -4381,16 +4575,16 @@
     const safe = (id, fn) => { try { render(id, fn); } catch (err) { console.error(err); render(id, () => `<div class="banner error"><span class="icon">⛔</span><div><div class="title">该标签页渲染出错</div><div class="mono">${esc(err && err.stack ? err.stack.split('\n').slice(0, 2).join(' | ') : String(err))}</div><div class="hint">其他标签页不受影响；请把这行反馈给维护者。</div></div></div>`); } };
     const keep = lanePositions();
     safe('overview', () => renderOverview(snap));
-    safe('issues', () => renderIssues(snap.sections.issues));
-    safe('prs', () => renderPRs(snap.sections.prs));
+    safe('issues', () => liveRefreshBar('issues') + renderIssues(snap.sections.issues));
+    safe('prs', () => liveRefreshBar('prs') + renderPRs(snap.sections.prs));
     const line = currentLine(snap);
     if (STATE.line !== line.key) {
       STATE.line = line.key;
       try { localStorage.setItem(LINE_KEY, STATE.line); } catch (e) { /* private mode */ }
     }
-    safe('ci', () => lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));
-    safe('tests', () => lineBar(snap) + renderTests(lineSection(snap, 'tests'), line));
-    safe('perf', () => lineBar(snap) + renderPerf(lineSection(snap, 'tests'), line));
+    safe('ci', () => liveRefreshBar('ci') + lineBar(snap) + renderCI(lineSection(snap, 'ci'), line));
+    safe('tests', () => liveRefreshBar('tests') + lineBar(snap) + renderTests(lineSection(snap, 'tests'), line));
+    safe('perf', () => liveRefreshBar('perf') + lineBar(snap) + renderPerf(lineSection(snap, 'tests'), line));
     safe('coverage', () => lineBar(snap) + renderCoverage(lineSection(snap, 'tests'), line));
     pinLanes(keep);
     try { if (window.GSBBoard) window.GSBBoard.onSnapshot(snap); } catch (err) { console.error(err); }
@@ -4559,6 +4753,11 @@
       else if (d.perfComp != null) STATE.perfView.comp = d.perfComp;
       else if (d.perfDemo != null) STATE.perfView.demo = d.perfDemo === '1';
       rerenderPerf();
+      return;
+    }
+    const liveBtn = ev.target.closest('[data-live-refresh]');
+    if (liveBtn) {
+      runLiveRefresh(liveBtn.dataset.liveRefresh);
       return;
     }
     const ngw = ev.target.closest('[data-ngw-range], [data-ngw-day], [data-ngw-tile], [data-ngw-metric]');
