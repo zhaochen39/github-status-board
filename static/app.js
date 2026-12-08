@@ -4086,8 +4086,16 @@
     }
 
     const allRuns = source.runs.map((r) => ({ ...r, day: r.day || scoreDay(r.created_at) || '', gate: String(r.gate || 'nightly').toLowerCase(), machine: String(r.machine || 'default') }));
-    const machines = [...new Set(allRuns.map((r) => r.machine))];
-    if (!machines.includes(view.machine)) view.machine = machines[0] || '';
+    const dataMachines = [...new Set(allRuns.map((r) => r.machine))];
+    const machines = [...dataMachines];
+    if (!usingDemo) {
+      if (!machines.some((m) => /win/i.test(m))) machines.push('windows-latest-x64');
+      if (!machines.some((m) => /mac/i.test(m))) machines.push('macos-15-arm64');
+      if (!machines.some((m) => /linux/i.test(m))) machines.push('linux-x64');
+    }
+    const machineOrder = (m) => (/win/i.test(m) ? 0 : /mac/i.test(m) ? 1 : /linux/i.test(m) ? 2 : 3);
+    machines.sort((a, b) => machineOrder(a) - machineOrder(b) || a.localeCompare(b));
+    if (!machines.includes(view.machine)) view.machine = dataMachines[0] || machines[0] || '';
     const gates = [...new Set(allRuns.filter((r) => r.machine === view.machine).map((r) => r.gate))];
     if (view.gate !== 'all' && !gates.includes(view.gate)) view.gate = 'all';
 
@@ -4180,15 +4188,18 @@
       <div class="ngw-cal-top">
         <div class="ngw-cal-left">
           <strong>同机位近 ${n(range)} 天性能门禁日历</strong>
-          <span class="muted">${activeRun ? `${activeDay} · Run #${esc(activeRun.run_id)} · ${esc(activeRun.gate)}` : `${activeDay || '—'} · 当日未运行`}</span>
+          <span class="muted">${activeRun ? `${activeDay} · Run #${esc(activeRun.run_id)} · ${esc(activeRun.gate)}` : `${activeDay || '—'} · 暂无该机位实测数据`}</span>
         </div>
         <div class="perf-ctrl-group">
-          <div class="seg" role="group" aria-label="切换机位">${machines.map((m) => `<button type="button" class="${view.machine === m ? 'on' : ''}" data-perf-machine="${esc(m)}">${esc(m)}</button>`).join('')}</div>
+          <div class="seg" role="group" aria-label="切换机位">${machines.map((m) => {
+            const hasData = dataMachines.includes(m);
+            return `<button type="button" class="${view.machine === m ? 'on' : ''}" data-perf-machine="${esc(m)}">${esc(m)}${hasData ? '' : ' (待采集)'}</button>`;
+          }).join('')}</div>
           <div class="seg" role="group" aria-label="切换门禁">${[['all', '全部门禁'], ['nightly', 'Nightly'], ['release', 'Release']].map(([k, lbl]) => `<button type="button" class="${view.gate === k ? 'on' : ''}" data-perf-gate="${k}">${lbl}</button>`).join('')}</div>
           <div class="seg" role="group" aria-label="切换时间窗口">${[7, 14].map((r) => `<button type="button" class="${range === r ? 'on' : ''}" data-perf-range="${r}">近 ${r} 天</button>`).join('')}</div>
         </div>
       </div>
-      <div class="ngw-day-strip">${dayStrip}</div>
+      <div class="ngw-day-strip">${dayStrip || '<span class="muted small">当前分支线尚未采集到该机位的 perf-metrics 产物</span>'}</div>
     </div>`;
 
     // 2x3 Six-Metric Cards
@@ -4288,10 +4299,19 @@
     const machineNotes = [];
     if (usingDemo) {
       machineNotes.push('当前为六指标契约示例预览（含 linux-x64 假数据），非 CI 实测；关闭示例预览后仅显示已采集机位。');
+    } else if (!dataMachines.includes(view.machine)) {
+      const platHint = /mac/i.test(view.machine) ? 'perf-metrics-macos-*' : /linux/i.test(view.machine) ? 'perf-metrics-linux-*' : 'perf-metrics-windows-*';
+      machineNotes.push(`当前分支线（${line || 'main'}）尚未采集到 ${view.machine} 的 ${platHint} 产物（近期 CI 尚未成功上传该平台产物），待 CI 上传后将自动展示实测数据。`);
     } else {
-      if (!machines.some((m) => /linux/i.test(m))) {
-        machineNotes.push('Linux 暂无 perf-metrics 产物（CI 未上传），机位列表不含 linux。');
-      } else if (/linux/i.test(view.machine) && missingLaunch.length) {
+      const missingPlats = [
+        !dataMachines.some((m) => /mac/i.test(m)) ? 'macOS' : '',
+        !dataMachines.some((m) => /linux/i.test(m)) ? 'Linux' : '',
+        !dataMachines.some((m) => /win/i.test(m)) ? 'Windows' : '',
+      ].filter(Boolean);
+      if (missingPlats.length) {
+        machineNotes.push(`${missingPlats.join(' / ')} 当前分支线暂无 perf-metrics 产物（CI 尚未成功上传），可在上方机位栏切换查看待采集状态。`);
+      }
+      if (/linux/i.test(view.machine) && missingLaunch.length) {
         machineNotes.push(`当前 Linux 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产品是单文件二进制（无 Electron 桌面安装包），CI 只上传 size/extract/uninstall，不写 sessions.json；不是看板漏收。`);
       }
       if (/win/i.test(view.machine) && missingLaunch.length) {
