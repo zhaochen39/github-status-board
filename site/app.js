@@ -1700,6 +1700,10 @@
       if (!Number.isFinite(v) || v < 0) return null;
       return pick.unit === 'ratio' ? Math.min(10, v * 10) : Math.min(10, v / 10);
     };
+    for (const dy of visibleDays) {
+      const r = runByDay.get(dy);
+      if (r?.run_id) loadNightlyRunJobs(r.run_id, r.attempt || 1);
+    }
     const nightlyTrendPts = visibleDays.map((dy) => {
       const r = runByDay.get(dy);
       const e2eRec = findDayE2eRec(dy);
@@ -1710,7 +1714,7 @@
         mFailed += rep.totals.failed;
         mSkipped += rep.totals.skipped;
       }
-      let rPassed = 0, rDeliveryPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0;
+      let rPassed = 0, rDeliveryPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0, realFromJobs = false;
       const aiVals = [];
       for (const c of realCases) {
         const pt = casePointForDay(c, dy);
@@ -1724,6 +1728,16 @@
         const sc = nightlyCaseScore10(pt);
         if (sc != null) aiVals.push(sc);
       }
+      if (rPassed + rFailed === 0 && r?.run_id) {
+        const dJobs = STATE.nightlyRunJobs[`${r.run_id}-${r.attempt || 1}`] || [];
+        const l4Jobs = dJobs.filter((j) => nightlyJobBucket(j.name)?.group === 'L4 Real E2E 分片');
+        for (const j of l4Jobs) {
+          if (j.conclusion === 'success') { rPassed += 1; rDeliveryPassed += 1; }
+          else if (['failure', 'timed_out'].includes(j.conclusion)) { rFailed += 1; aiAnom += 1; }
+          else if (['skipped', 'cancelled'].includes(j.conclusion)) { rSkipped += 1; }
+        }
+        if (rPassed + rFailed > 0) realFromJobs = true;
+      }
       const passed = mPassed + rPassed, flaky = mFlaky, failed = mFailed + rFailed, skipped = mSkipped + rSkipped;
       const executed = passed + flaky + failed;
       const realExec = rPassed + rFailed;
@@ -1731,7 +1745,7 @@
         day: dy, run_id: r?.run_id || e2eRec?.run_id || '',
         passed, flaky, failed, skipped, executed,
         mockedTotal: mPassed + mFlaky + mFailed, mockedPassed: mPassed,
-        realTotal: realExec, realPassed: rPassed,
+        realTotal: realExec, realPassed: rPassed, realFromJobs,
         passRate: executed > 0 ? (passed / executed) * 100 : null,
         aiAvg: aiVals.length ? aiVals.reduce((a, b) => a + b, 0) / aiVals.length : null,
         aiScored: aiVals.length, aiTotal: realExec + rSkipped, aiAnom,
@@ -1852,7 +1866,7 @@
       const kpiSub = !activePt ? '暂无可用 Nightly 用例数据'
         : `首次通过 ${n(activePt.passed)} / ${n(activePt.executed)} · ${n(activePt.failed)} FAIL · ${n(activePt.flaky)} FLAKY`
           + (activePt.mockedTotal && activePt.realTotal
-            ? `（Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · Real ${n(activePt.realPassed)}/${n(activePt.realTotal)}）`
+            ? `（Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · ${activePt.realFromJobs ? 'Real 分片' : 'Real'} ${n(activePt.realPassed)}/${n(activePt.realTotal)}）`
             : activePt.mockedTotal && !activePt.realTotal
               ? `（仅 Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · Real E2E 评分产物缺失）`
               : '');
@@ -4715,8 +4729,7 @@
           if (activeId) {
             const jobsRes = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs/${activeId}/jobs?per_page=100`).catch(() => null);
             if (Array.isArray(jobsRes?.jobs) && jobsRes.jobs.length) {
-              const liveAttempt = byId.get(String(activeId))?.run_attempt || 1;
-              STATE.nightlyRunJobs[`${activeId}-${liveAttempt}`] = jobsRes.jobs.map((j) => ({
+              const mappedJobs = jobsRes.jobs.map((j) => ({
                 id: j.id,
                 name: j.name,
                 status: j.status,
@@ -4725,6 +4738,9 @@
                 duration_s: j.started_at && j.completed_at ? Math.max(0, Math.round((Date.parse(j.completed_at) - Date.parse(j.started_at)) / 1000)) : null,
                 steps: (j.steps || []).map((st) => ({ name: st.name, status: st.status, conclusion: st.conclusion })),
               }));
+              const liveAttempt = byId.get(String(activeId))?.run_attempt || 1;
+              STATE.nightlyRunJobs[`${activeId}-${liveAttempt}`] = mappedJobs;
+              STATE.nightlyRunJobs[`${activeId}-1`] = mappedJobs;
             }
           }
         }
