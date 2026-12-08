@@ -4556,6 +4556,12 @@
           : '';
         LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已重新拉取最新快照（${nowLabel}）${extra}` };
       }
+      if (tabKey === 'issues' || tabKey === 'prs' || tabKey === 'ci') {
+        STATE.snap.generated_at = new Date().toISOString();
+      }
+      if (window.GSBLocalBoard && STATE.snap) {
+        window.GSBLocalBoard.setSnapshot(STATE.snap);
+      }
       renderAll();
     } catch (err) {
       LIVE_REFRESH[tabKey] = { loading: false, tone: 'err', message: `实时刷新失败：${err.message}` };
