@@ -52,7 +52,7 @@
   const loadViews = () => { try { return { issues: 'table', prs: 'table', ...JSON.parse(localStorage.getItem(VIEW_KEY) || '{}') }; } catch (e) { return { issues: 'table', prs: 'table' }; } };
   const loadLine = () => { try { return localStorage.getItem(LINE_KEY); } catch (e) { return null; } };
   const loadCovSort = () => { try { return localStorage.getItem(COV_SORT_KEY) === 'lines' ? 'lines' : 'name'; } catch (e) { return 'name'; } };
-  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issuePriority: '', issueArea: '', issueSource: '', issueChannel: '', issueType: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), e2eGateView: { tier: '', suite: 'ALL', status: '', q: '', caseRaw: '', metric: 'score', range: 7 }, nightlyView: { range: 14, day: '', tileId: '', metric: '' }, nightlyRunJobs: {}, nightlyRunLoading: new Set(), perfView: { machine: '', gate: 'all', range: 14, day: '', metric: 'chat', comp: '', demo: true }, hyperbotView: { suite: 'ALL', filter: 'all', q: '', caseRaw: '', demo: true }, summaryView: { tab: '', case: '', metric: 'score', status: '', q: '' }, uiE2eView: { branches: [], range: 14, runId: '', filter: 'all', category: '', q: '' }, pollTimer: null };
+  const STATE = { snap: null, status: null, tab: 'overview', views: loadViews(), line: loadLine(), covOpen: new Set(), covSort: loadCovSort(), sort: {}, filters: { issueQ: '', issuePriority: '', issueArea: '', issueSource: '', issueChannel: '', issueType: '', issueLabel: '', issueAssignee: '', runBranch: '' }, ageFilter: { issues: null, prs: null }, coverageWeekOffset: 0, e2e: null, e2eSteps: {}, e2eFilter: { status: '', q: '' }, e2eLoading: new Set(), e2eErrors: new Set(), e2eCollapsed: new Set(), e2eGateView: { tier: '', suite: 'ALL', status: '', q: '', caseRaw: '', metric: 'score', range: 7 }, nightlyView: { range: 14, day: '', runId: '', tileId: '', metric: '' }, nightlyRunJobs: {}, nightlyRunLoading: new Set(), perfView: { machine: '', gate: 'all', range: 14, day: '', metric: 'chat', comp: '', demo: true }, hyperbotView: { suite: 'ALL', filter: 'all', q: '', caseRaw: '', demo: true }, summaryView: { tab: '', case: '', metric: 'score', status: '', q: '' }, uiE2eView: { branches: [], range: 14, runId: '', filter: 'all', category: '', q: '' }, pollTimer: null };
   const returnParams = new URLSearchParams(location.search);
   const returnFocus = { line: returnParams.get('returnLine'), caseName: returnParams.get('returnCase'), pending: !!returnParams.get('returnCase'),
     e2eKey: returnParams.get('returnE2E'), e2ePending: !!returnParams.get('returnE2E') };
@@ -1214,6 +1214,16 @@
       return (Date.parse(cand.created_at) || 0) >= (Date.parse(prev.created_at) || 0);
     };
     const runByDay = new Map();
+    const runsByDay = new Map();
+    const addDayRun = (dy, cand) => {
+      if (!dy || !cand) return;
+      const list = runsByDay.get(dy) || [];
+      const rid = cand.run_id ? String(cand.run_id) : '';
+      const idx = rid ? list.findIndex((x) => String(x.run_id || '') === rid) : -1;
+      if (idx >= 0) list[idx] = { ...list[idx], ...cand, run_id: list[idx].run_id || cand.run_id };
+      else list.push(cand);
+      runsByDay.set(dy, list);
+    };
     const ciDaily = (lineSection(STATE.snap, 'ci')?.data?.lanes?.lanes || []).find((l) => l.key === 'daily');
     for (const dayRuns of ciDaily?.days || []) {
       for (const r of dayRuns || []) {
@@ -1222,6 +1232,7 @@
         if (!dy) continue;
         daySet.add(dy);
         const cand = { run_id: r.id, attempt: r.attempt || 1, created_at: r.created_at, conclusion: r.conclusion, duration_s: r.duration_s, event: r.event, branch: r.branch, url: r.url, artifact_status: '' };
+        addDayRun(dy, cand);
         if (isBetterRun(runByDay.get(dy), cand)) runByDay.set(dy, cand);
       }
     }
@@ -1230,12 +1241,23 @@
       const dy = scoreDay(r.created_at);
       if (!dy) continue;
       daySet.add(dy);
+      addDayRun(dy, r);
       const prev = runByDay.get(dy);
       if (prev && r.run_id && String(prev.run_id) === String(r.run_id)) {
         runByDay.set(dy, { ...prev, ...r, run_id: prev.run_id });
       } else if (isBetterRun(prev, r)) {
         runByDay.set(dy, { ...r, run_id: r.run_id || prev?.run_id });
       }
+    }
+    for (const er of (STATE.e2e?.records || []).filter(isNightlyE2eRec)) {
+      const dy = scoreDay(er.created_at);
+      if (!dy || !er.run_id) continue;
+      daySet.add(dy);
+      addDayRun(dy, { run_id: er.run_id, attempt: er.attempt || 1, created_at: er.created_at, conclusion: er.conclusion || '', event: er.event || '', branch: er.branch || '', url: er.run_url || '' });
+    }
+    for (const [dy, list] of runsByDay.entries()) {
+      list.sort((a, b) => (Date.parse(b.created_at) || 0) - (Date.parse(a.created_at) || 0));
+      runsByDay.set(dy, list);
     }
 
     let html = sectionHead('Nightly 门禁全景看板', localArtifactPreview ? '本地导入的真实历史产物 · 点击日期回看快照，点击色块查看详情与趋势' : mockPreview ? '本地模拟评分与耗时（预览模式）' : '全景健康墙 + 7/14 天历史回溯 + 底部检查器（点击色块看根因与趋势）');
@@ -1263,9 +1285,12 @@
     }
 
     const visibleDays = allDays.slice(-range);
-    if (!visibleDays.includes(view.day)) view.day = visibleDays.at(-1) || '';
+    if (!visibleDays.includes(view.day)) { view.day = visibleDays.at(-1) || ''; view.runId = ''; }
     const activeDay = view.day;
-    const activeRun = runByDay.get(activeDay) || null;
+    const activeDayRuns = (runsByDay.get(activeDay) || []).filter((r) => r.run_id);
+    const pickedRun = view.runId ? activeDayRuns.find((r) => String(r.run_id) === String(view.runId)) : null;
+    const activeRun = pickedRun || runByDay.get(activeDay) || activeDayRuns[0] || null;
+    if (activeDay && activeRun) runByDay.set(activeDay, activeRun);
     if (activeRun?.run_id) loadNightlyRunJobs(activeRun.run_id, activeRun.attempt || 1);
 
     const caseDayStatus = (c, dy) => {
@@ -1911,6 +1936,16 @@
     }
     const nightlyIssuesHtml = `<div class="card ue2e-issues-card ngw-issues-card"><h3>当前问题与回退聚焦 <span class="sub">${esc(activeDay || '最新')} Nightly · 失败 / 异常与未执行 / 跳过分列展示</span></h3>${nightlyIssuesBody}</div>`;
 
+    const sameDayRunsHtml = activeDayRuns.length > 1
+      ? `<div class="ngw-run-picker" role="group" aria-label="当日多次运行切换"><span class="muted small">${esc(activeDay)} 共 ${n(activeDayRuns.length)} 次运行：</span>${activeDayRuns.map((r) => {
+          const isOn = activeRun && String(r.run_id) === String(activeRun.run_id);
+          const timeStr = r.created_at ? new Date(Date.parse(r.created_at) + 8 * 3600000).toISOString().slice(11, 16) : '';
+          const evLbl = r.event === 'workflow_dispatch' ? '手动' : r.event === 'schedule' ? '定时' : (r.event || '');
+          const resLbl = CONCLUSION_NAME[r.conclusion] || r.conclusion || '运行中';
+          return `<button type="button" class="btn small${isOn ? ' primary' : ''}" data-ngw-run="${esc(r.run_id)}">${esc(timeStr)} ${esc(evLbl)} · ${esc(resLbl)} (#${esc(r.run_id)})</button>`;
+        }).join('')}</div>`
+      : '';
+
     return `${html}<div class="ngw-board">
       <div class="card ngw-cal">
         <div class="ngw-cal-top">
@@ -1918,6 +1953,7 @@
           <div class="seg" role="group" aria-label="切换时间窗口">${[7, 14].map((r) => `<button type="button" class="${range === r ? 'on' : ''}" data-ngw-range="${r}">近 ${r} 天</button>`).join('')}</div>
         </div>
         <div class="ngw-day-strip">${dayStripHtml}</div>
+        ${sameDayRunsHtml}
       </div>
       ${nightlyTrendHtml}
       ${nightlyIssuesHtml}
@@ -4790,11 +4826,12 @@
       runLiveRefresh(liveBtn.dataset.liveRefresh);
       return;
     }
-    const ngw = ev.target.closest('[data-ngw-range], [data-ngw-day], [data-ngw-tile], [data-ngw-metric]');
+    const ngw = ev.target.closest('[data-ngw-range], [data-ngw-day], [data-ngw-run], [data-ngw-tile], [data-ngw-metric]');
     if (ngw) {
       const d = ngw.dataset;
       if (d.ngwRange != null) STATE.nightlyView.range = Number(d.ngwRange) === 7 ? 7 : 14;
-      else if (d.ngwDay != null) STATE.nightlyView.day = d.ngwDay;
+      else if (d.ngwDay != null) { STATE.nightlyView.day = d.ngwDay; STATE.nightlyView.runId = ''; }
+      else if (d.ngwRun != null) STATE.nightlyView.runId = d.ngwRun;
       else if (d.ngwTile != null) STATE.nightlyView.tileId = d.ngwTile;
       else if (d.ngwMetric != null) STATE.nightlyView.metric = d.ngwMetric;
       rerenderNightlyWall();
