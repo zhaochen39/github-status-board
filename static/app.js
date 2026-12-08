@@ -1224,8 +1224,22 @@
       const list = runsByDay.get(dy) || [];
       const rid = cand.run_id ? String(cand.run_id) : '';
       const idx = rid ? list.findIndex((x) => String(x.run_id || '') === rid) : -1;
-      if (idx >= 0) list[idx] = { ...list[idx], ...cand, run_id: list[idx].run_id || cand.run_id };
-      else list.push(cand);
+      if (idx >= 0) {
+        const prev = list[idx];
+        list[idx] = {
+          ...prev,
+          ...cand,
+          run_id: prev.run_id || cand.run_id,
+          created_at: prev.created_at || cand.created_at,
+          conclusion: prev.conclusion || cand.conclusion || '',
+          duration_s: prev.duration_s ?? cand.duration_s ?? null,
+          event: prev.event || cand.event || '',
+          branch: prev.branch || cand.branch || '',
+          url: prev.url || cand.url || '',
+        };
+      } else {
+        list.push(cand);
+      }
       runsByDay.set(dy, list);
     };
     const ciDaily = (lineSection(STATE.snap, 'ci')?.data?.lanes?.lanes || []).find((l) => l.key === 'daily');
@@ -1352,18 +1366,45 @@
       if (/governed/.test(s)) return { short: 'Gov', name: 'L2 Mocked · governed' };
       return null;
     };
+    const reconcileRetryReports = (reports) => {
+      const list = (reports || []).map((rep) => ({
+        slice: rep.slice,
+        totals: {
+          tests: Number(rep.totals?.tests) || 0,
+          passed: Number(rep.totals?.passed) || 0,
+          failed: Number(rep.totals?.failed) || 0,
+          flaky: Number(rep.totals?.flaky) || 0,
+          skipped: Number(rep.totals?.skipped) || 0,
+        },
+      }));
+      const bySlice = new Map(list.map((r) => [r.slice, r]));
+      const merged = [];
+      for (const r of list) {
+        if (typeof r.slice === 'string' && r.slice.endsWith('-retry')) {
+          const base = bySlice.get(r.slice.slice(0, -6));
+          if (base) {
+            const recovered = Math.min(base.totals.failed, r.totals.passed + r.totals.flaky);
+            base.totals.failed -= recovered;
+            base.totals.flaky += recovered;
+            continue;
+          }
+        }
+        merged.push(r);
+      }
+      return merged;
+    };
     const dayE2eRec = findDayE2eRec(activeDay);
     const e2eL2Map = new Map();
-    for (const rep of dayE2eRec?.reports || []) {
+    for (const rep of reconcileRetryReports(dayE2eRec?.reports)) {
       const b = e2eSliceBucket(rep.slice);
       if (!b) continue;
       const cur = e2eL2Map.get(b.short) || { short: b.short, name: b.name, tests: 0, passed: 0, failed: 0, flaky: 0, skipped: 0, slices: [] };
       const t = rep.totals || {};
-      cur.tests += Number(t.tests) || 0;
-      cur.passed += Number(t.passed) || 0;
-      cur.failed += Number(t.failed) || 0;
-      cur.flaky += Number(t.flaky) || 0;
-      cur.skipped += Number(t.skipped) || 0;
+      cur.tests += t.tests;
+      cur.passed += t.passed;
+      cur.failed += t.failed;
+      cur.flaky += t.flaky;
+      cur.skipped += t.skipped;
       cur.slices.push({ slice: rep.slice, totals: t });
       e2eL2Map.set(b.short, cur);
     }
@@ -1612,9 +1653,9 @@
             ));
             if (rec) {
               let f = 0, fl = 0, p = 0;
-              for (const rep of rec.reports || []) {
+              for (const rep of reconcileRetryReports(rec.reports)) {
                 const b = e2eSliceBucket(rep.slice);
-                if (b && b.short === item.short) { f += Number(rep.totals?.failed) || 0; fl += Number(rep.totals?.flaky) || 0; p += Number(rep.totals?.passed) || 0; }
+                if (b && b.short === item.short) { f += rep.totals.failed; fl += rep.totals.flaky; p += rep.totals.passed; }
               }
               if (f + fl + p > 0) {
                 st = f > 0 ? 'bad' : fl > 0 ? 'warn' : 'good';
@@ -1663,11 +1704,11 @@
       const r = runByDay.get(dy);
       const e2eRec = findDayE2eRec(dy);
       let mPassed = 0, mFlaky = 0, mFailed = 0, mSkipped = 0;
-      for (const rep of e2eRec?.reports || []) {
-        mPassed += Number(rep.totals?.passed) || 0;
-        mFlaky += Number(rep.totals?.flaky) || 0;
-        mFailed += Number(rep.totals?.failed) || 0;
-        mSkipped += Number(rep.totals?.skipped) || 0;
+      for (const rep of reconcileRetryReports(e2eRec?.reports)) {
+        mPassed += rep.totals.passed;
+        mFlaky += rep.totals.flaky;
+        mFailed += rep.totals.failed;
+        mSkipped += rep.totals.skipped;
       }
       let rPassed = 0, rDeliveryPassed = 0, rFailed = 0, rSkipped = 0, aiAnom = 0;
       const aiVals = [];
@@ -1810,15 +1851,19 @@
       const tone = !activePt ? '' : activePt.passRate === 100 ? 'good' : activePt.failed ? 'bad' : 'warn';
       const kpiSub = !activePt ? '暂无可用 Nightly 用例数据'
         : `首次通过 ${n(activePt.passed)} / ${n(activePt.executed)} · ${n(activePt.failed)} FAIL · ${n(activePt.flaky)} FLAKY`
-          + (activePt.mockedTotal && activePt.realTotal ? `（Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · Real ${n(activePt.realPassed)}/${n(activePt.realTotal)}）` : '');
+          + (activePt.mockedTotal && activePt.realTotal
+            ? `（Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · Real ${n(activePt.realPassed)}/${n(activePt.realTotal)}）`
+            : activePt.mockedTotal && !activePt.realTotal
+              ? `（仅 Mocked ${n(activePt.mockedPassed)}/${n(activePt.mockedTotal)} · Real E2E 评分产物缺失）`
+              : '');
       const aiTone = !activeAiPt ? '' : activeAiPt.aiAvg >= 8 ? 'good' : activeAiPt.aiAvg >= 6 ? 'warn' : 'bad';
       const aiSub = !activeAiPt ? '所选窗口内暂无 Real E2E AI 评分'
-        : `${activeAiPt.day} · 已评分 ${n(activeAiPt.aiScored)} 场景 · 异常 ${n(activeAiPt.aiAnom)}（DRB / TC / PUCT）`;
+        : `${activeAiPt.day}${activeAiPt.run_id ? ` · #${activeAiPt.run_id}` : ''} · 已评分 ${n(activeAiPt.aiScored)} 场景 · 异常 ${n(activeAiPt.aiAnom)}（DRB / TC / PUCT）`;
       nightlyTrendHtml = `<div class="ngw-kpis">
         <div class="card ngw-rate-kpi">
           <div class="label"><span>Nightly 严格通过率</span>${ue2eDelta(activePt?.passRate ?? null, prevPt?.passRate ?? null, { suffix: '%' })}</div>
           <div class="value ${tone ? `${tone}-text` : ''}">${activePt?.passRate != null ? pct(activePt.passRate) : '—'}</div>
-          <div class="foot">${esc(activePt?.day || activeDay || '—')} · ${esc(kpiSub)}</div>
+          <div class="foot">${esc(activePt?.day || activeDay || '—')}${activePt?.run_id ? ` · #${esc(activePt.run_id)}` : ''} · ${esc(kpiSub)}</div>
         </div>
         <div class="card ngw-rate-kpi">
           <div class="label"><span>Nightly AI 综合均分</span>${ue2eDelta(activeAiPt?.aiAvg ?? null, prevAiPt?.aiAvg ?? null, { digits: 2 })}</div>
@@ -1876,14 +1921,36 @@
       }
     }
     const dayStepsDoc = dayE2eRec ? STATE.e2eSteps[e2eDataKey(dayE2eRec)] : null;
+    const stepSliceNames = new Set((dayStepsDoc?.slices || []).map((sl) => sl?.slice).filter((s) => typeof s === 'string'));
+    const retriedPassedKeys = new Set();
+    for (const sl of dayStepsDoc?.slices || []) {
+      if (typeof sl?.slice !== 'string' || !sl.slice.endsWith('-retry') || !Array.isArray(sl.cases)) continue;
+      const baseSlice = sl.slice.slice(0, -6);
+      if (!stepSliceNames.has(baseSlice)) continue;
+      for (const c of sl.cases) {
+        if (!c || typeof c.title !== 'string') continue;
+        if (c.status === 'passed' || c.status === 'flaky') {
+          const file = typeof c.file === 'string' ? c.file : '';
+          retriedPassedKeys.add(`${baseSlice}||${file}||${c.title}`);
+        }
+      }
+    }
     for (const sl of dayStepsDoc?.slices || []) {
       if (typeof sl?.slice !== 'string' || !Array.isArray(sl.cases)) continue;
+      if (sl.slice.endsWith('-retry') && stepSliceNames.has(sl.slice.slice(0, -6))) continue;
       for (const c of sl.cases) {
         if (!c || typeof c.title !== 'string') continue;
         const file = typeof c.file === 'string' ? c.file : '';
         const key = JSON.stringify([sl.slice, file, c.title]);
         const viewer = e2eCaseViewer(dayE2eRec, sl.slice, key, c.html);
-        if (c.status === 'failed') {
+        if (c.status === 'failed' && retriedPassedKeys.has(`${sl.slice}||${file}||${c.title}`)) {
+          ngwFlaky.push({
+            badgeText: 'FLAKY', tone: 'warn', cardCls: 'flaky',
+            title: c.title, sub: file, tag: sl.slice,
+            detail: '首次执行失败，-retry 重试后通过',
+            href: viewer, linkLabel: '执行记录 ↗', durText: msText(c.duration_ms),
+          });
+        } else if (c.status === 'failed') {
           ngwFailed.push({
             badgeText: 'FAIL', tone: 'bad', cardCls: 'fail',
             title: c.title, sub: file, tag: sl.slice,
@@ -2476,6 +2543,7 @@
         } finally {
           STATE.e2eLoading.delete(key);
           renderE2EHistory();
+          rerenderNightlyWall();
         }
       }
     }));
@@ -4623,13 +4691,49 @@
       } else {
         const freshSnap = await fetchJson(`./data/snapshot.json?ts=${Date.now()}`);
         if (freshSnap) STATE.snap = freshSnap;
-        const res = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs?per_page=20`).catch(() => null);
+        const res = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs?per_page=30`).catch(() => null);
+        const ghRuns = Array.isArray(res?.workflow_runs) ? res.workflow_runs : [];
+        if (tabKey === 'tests' && ghRuns.length) {
+          const ciDaily = (lineSection(STATE.snap, 'ci')?.data?.lanes?.lanes || []).find((l) => l.key === 'daily');
+          const byId = new Map(ghRuns.map((r) => [String(r.id), r]));
+          if (ciDaily && Array.isArray(ciDaily.days)) {
+            for (const dayRuns of ciDaily.days) {
+              for (const r of dayRuns || []) {
+                const live = byId.get(String(r.id));
+                if (!live) continue;
+                r.status = live.status;
+                r.conclusion = live.conclusion;
+                r.outcome = live.conclusion || (live.status === 'completed' ? 'completed' : 'running');
+                if (live.run_started_at && live.updated_at && live.status === 'completed') {
+                  r.duration_s = Math.max(0, Math.round((Date.parse(live.updated_at) - Date.parse(live.run_started_at)) / 1000));
+                }
+              }
+            }
+          }
+          const activeId = STATE.nightlyView?.runId
+            || String((ghRuns.find((r) => /nightly/i.test(r.name || '') && r.head_branch === (STATE.line || 'main')) || {}).id || '');
+          if (activeId) {
+            const jobsRes = await liveGhGet(`https://api.github.com/repos/${repo}/actions/runs/${activeId}/jobs?per_page=100`).catch(() => null);
+            if (Array.isArray(jobsRes?.jobs) && jobsRes.jobs.length) {
+              const liveAttempt = byId.get(String(activeId))?.run_attempt || 1;
+              STATE.nightlyRunJobs[`${activeId}-${liveAttempt}`] = jobsRes.jobs.map((j) => ({
+                id: j.id,
+                name: j.name,
+                status: j.status,
+                conclusion: j.conclusion,
+                url: j.html_url,
+                duration_s: j.started_at && j.completed_at ? Math.max(0, Math.round((Date.parse(j.completed_at) - Date.parse(j.started_at)) / 1000)) : null,
+                steps: (j.steps || []).map((st) => ({ name: st.name, status: st.status, conclusion: st.conclusion })),
+              }));
+            }
+          }
+        }
         const pattern = tabKey === 'perf' ? /perf|nightly|release/i : /e2e|nightly|release/i;
-        const latestRun = (res?.workflow_runs || []).find((r) => pattern.test(r.name || ''));
+        const latestRun = ghRuns.find((r) => pattern.test(r.name || ''));
         const extra = latestRun
           ? `；GitHub 最新相关运行「${latestRun.name}」#${latestRun.run_number}（${latestRun.conclusion || latestRun.status}，${ago(latestRun.updated_at)}）`
           : '';
-        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已重新拉取最新快照（${nowLabel}）${extra}` };
+        LIVE_REFRESH[tabKey] = { loading: false, tone: 'ok', message: `✓ 已重新拉取最新快照并同步 GitHub 运行状态（${nowLabel}）${extra}` };
       }
       if (tabKey === 'issues' || tabKey === 'prs' || tabKey === 'ci') {
         STATE.snap.generated_at = new Date().toISOString();
