@@ -29,6 +29,10 @@
     return '';
   };
   const ghLabelPillHtml = (name) => `<span class="gh-label-pill" data-gh-label-val="${esc(name)}">${esc(name)}<button type="button" data-gh-rm-label="${esc(name)}" aria-label="移除 ${esc(name)}">×</button></span>`;
+  function parseCompletionDateFromBody(body) {
+    const m = String(body || '').match(/(?:^|\n)#{2,4}\s*(?:Target Completion Date(?:\s*\(完成时间\))?|完成时间)\s*\r?\n+\s*(\d{4}-\d{2}-\d{2})\b/i);
+    return m ? m[1] : null;
+  }
   function upsertCompletionDateInBody(body, dateStr) {
     const raw = body || '';
     const re = /(###\s*Target Completion Date \(完成时间\)\s*\r?\n+)([^\r\n]*)/;
@@ -158,11 +162,25 @@
         body: JSON.stringify(body),
       });
       if (window.GSBLocalBoard?.patchSnapshotItem) {
+        const actualAssignees = (updated.assignees || []).map((a) => a.login).filter(Boolean);
+        const actualLabels = (updated.labels || [])
+          .map((l) => (typeof l === 'string' ? { name: l, color: '' } : { name: l?.name || '', color: l?.color || '' }))
+          .filter((l) => l.name);
+        const syncedPriority = ghPriorityFromLabels(actualLabels).replace(/^priority:/i, '') || null;
         window.GSBLocalBoard.patchSnapshotItem(item.id, {
           state: updated.state || nextState,
           closed_at: updated.closed_at || null,
           updated_at: updated.updated_at || item.updated_at,
+          assignees: actualAssignees,
+          labels: actualLabels,
+          priority: syncedPriority,
+          clearLocalPriority: true,
+          target_completion_date: parseCompletionDateFromBody(updated.body),
+          body: updated.body,
         });
+      }
+      if (B.details[item.id] && typeof updated.body === 'string') {
+        B.details[item.id] = { ...B.details[item.id], body: updated.body };
       }
       await load();
     } catch (err) {

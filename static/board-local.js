@@ -1,7 +1,7 @@
 /* Browser-local custom fields. GitHub snapshots remain shared and read-only. */
 (() => {
   'use strict';
-  let snapshot, state, key, storageWarning='';
+  let snapshot, state, key, syncKey, synced = {}, storageWarning='';
   const clone=value=>JSON.parse(JSON.stringify(value));
   const itemId=/^(issue|pr):\d+$/;
   const text=(value,max)=>value==null?null:String(value).trim().slice(0,max)||null;
@@ -67,6 +67,20 @@
     const cutoff=Date.now()-rules.closed_window_days*86400000;
     result.items=result.items.filter(i=>(rules.include_prs||i.kind!=='pr') && (i.state!=='closed'||new Date(i.closed_at).getTime()>=cutoff));
     for(const i of result.items){
+      const ov=synced[i.id];
+      if(ov){
+        const snapTs=i.updated_at?new Date(i.updated_at).getTime():0;
+        const ovTs=ov.updated_at?new Date(ov.updated_at).getTime():0;
+        if(snapTs>ovTs){delete synced[i.id];saveSynced();}
+        else{
+          if('target_completion_date' in ov)i.target_completion_date=ov.target_completion_date;
+          if('assignees' in ov)i.assignees=clone(ov.assignees);
+          if('labels' in ov)i.labels=clone(ov.labels);
+          if('state' in ov)i.state=ov.state;
+          if('closed_at' in ov)i.closed_at=ov.closed_at;
+          if('updated_at' in ov && ov.updated_at)i.updated_at=ov.updated_at;
+        }
+      }
       const s=state.items[i.id] ||= {};
       let target=s.status,by=s.status_by;
       const defined=k=>names.includes(rules[k])?rules[k]:null;
@@ -140,6 +154,15 @@
       save(true);return {board:payload()};
     }catch(e){state=previous;throw e;}
   }
+  function saveSynced(){
+    if(!syncKey)return;
+    try{localStorage.setItem(syncKey,JSON.stringify(synced));}catch(e){}
+  }
+  function loadSynced(){
+    synced={};
+    if(!syncKey)return;
+    try{const raw=JSON.parse(localStorage.getItem(syncKey)||'{}');if(raw&&typeof raw==='object'&&!Array.isArray(raw))synced=raw;}catch(e){}
+  }
   function patchSnapshotItem(id, patch){
     if(!snapshot)return;
     const item=(snapshot.board?.items||[]).find(x=>x.id===id);
@@ -152,6 +175,14 @@
       if('closed_at' in patch)item.closed_at=patch.closed_at;
       if('updated_at' in patch && patch.updated_at)item.updated_at=patch.updated_at;
     }
+    const prev=synced[id]||{};
+    const next={...prev};
+    for(const k of ['target_completion_date','assignees','labels','state','closed_at','updated_at']){
+      if(k in patch)next[k]=clone(patch[k]);
+    }
+    if(!next.updated_at)next.updated_at=now();
+    synced[id]=next;
+    saveSynced();
     if(patch.clearLocalPriority && state?.items?.[id]){
       delete state.items[id].priority;
       delete state.items[id].priority_by;
@@ -162,7 +193,7 @@
     }
   }
   window.GSBLocalBoard={
-    setSnapshot(doc){snapshot=doc;const next='gsb.board.state.v1:'+doc.repo.toLowerCase();if(key!==next){key=next;try{state=validate(JSON.parse(localStorage.getItem(key)||'null'));}catch(e){state=base();}}},
+    setSnapshot(doc){snapshot=doc;const next='gsb.board.state.v1:'+doc.repo.toLowerCase();syncKey='gsb.board.synced.v1:'+doc.repo.toLowerCase();loadSynced();if(key!==next){key=next;try{state=validate(JSON.parse(localStorage.getItem(key)||'null'));}catch(e){state=base();}}},
     request,
     patchSnapshotItem,
     export(){return JSON.stringify(state,null,2);},
