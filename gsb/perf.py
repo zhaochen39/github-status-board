@@ -19,7 +19,17 @@ PERF_FILES = ("size.json", "install.json", "sessions.json", "uninstall.json")
 CHAT_COMPONENTS = frozenset({
     "run-enqueue", "run-schedule", "agent-build", "skills-list",
     "skills-import", "model-dispatch", "first-byte", "recording-done",
+    "first-chat-e2e",      # 首对话窗口总时长：归入⑤chat，避免落在③/④
 })
+
+# Physical units written by CI into durationMs / budget fields per file contract.
+# size.json installer MB values are stuffed into durationMs (contract debt);
+# everything else is genuine milliseconds.
+_KIND_UNIT_OVERRIDE = {
+    "uninstall": "处",
+    "size": "MB",
+    "install": "ms",        # installer.durationMs 是毫秒；UI 卡 unit='s' 会除 1000
+}
 
 
 def _infer_metric(file_name: str, row: dict) -> str:
@@ -39,10 +49,33 @@ def _infer_metric(file_name: str, row: dict) -> str:
     return "first"
 
 
+def _infer_raw_unit(file_name: str, doc_kind: str | None) -> str | None:
+    """Physical unit of raw durationMs/budget values as written by the CI producer.
+
+    Returns one of 'ms' / 'MB' / '处' / None. Downstream UI decides its own display unit
+    (install 卡=秒 / first,warm,chat 卡=毫秒 / size 卡=MB / uninstall 卡=处); consumers that
+    prefer producer truth over UI contract (e.g. the dashboard's perfStoredToDisplay)
+    can fall back to this field when present.
+    """
+    base = file_name.lower()
+    kind = (doc_kind or "").strip().lower()
+    if base == "uninstall.json" or kind == "uninstall":
+        return "处"
+    if base == "size.json" or kind == "size":
+        return "MB"
+    if base == "install.json" or kind == "install":
+        return "ms"
+    if base == "sessions.json":
+        return "ms"
+    return None
+
+
 def _extract_rows(file_name: str, doc) -> tuple[str | None, list[dict]]:
     machine = None
     raw_rows = []
+    top_kind = None
     if isinstance(doc, dict):
+        top_kind = doc.get("kind") or None
         machine = doc.get("machine") or doc.get("platform")
         for key in ("rows", "components", "results", "items"):
             if isinstance(doc.get(key), list):
@@ -59,6 +92,7 @@ def _extract_rows(file_name: str, doc) -> tuple[str | None, list[dict]]:
                                     raw_rows.append({"sessionKind": sk, **item})
     elif isinstance(doc, list):
         raw_rows = doc
+    raw_unit = _infer_raw_unit(file_name, top_kind)
     rows = []
     for item in raw_rows:
         if not isinstance(item, dict) or not item.get("component"):
@@ -80,6 +114,7 @@ def _extract_rows(file_name: str, doc) -> tuple[str | None, list[dict]]:
             "budget": num_budget,
             "verdict": verdict,
             "note": note,
+            "raw_unit": raw_unit,       # producer truth for downstream unit display
         })
     return (str(machine) if machine else None), rows
 

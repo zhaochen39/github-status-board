@@ -4002,8 +4002,8 @@
     const tone = (st === 'hang' || st === 'reg2' || st === 'fail') ? 'bad' : (st === 'reg1' || st === 'regression' || st === 'warn') ? 'warn' : st === 'ok' ? 'good' : '';
     return badge(lbl, tone);
   }
-  function perfFmtVal(v, unit) {
-    const numbered = globalThis.PerfRules?.perfFmtNumber?.(v, unit);
+  function perfFmtVal(v, unit, rawUnit) {
+    const numbered = globalThis.PerfRules?.perfFmtNumber?.(v, unit, rawUnit);
     return numbered == null ? '未测量' : numbered;
   }
   function perfFmtRow(row, unit) {
@@ -4012,22 +4012,22 @@
   function preferPerfDayRow(existing, candidate) {
     return globalThis.PerfRules?.preferPerfDayRow?.(existing, candidate) || candidate || existing;
   }
-  function perfStoredToDisplay(v, unit) {
-    return globalThis.PerfRules?.perfStoredToDisplay?.(v, unit) ?? (v == null || !Number.isFinite(Number(v)) ? null : (unit === 's' ? Number(v) / 1000 : Number(v)));
+  function perfStoredToDisplay(v, unit, rawUnit) {
+    return globalThis.PerfRules?.perfStoredToDisplay?.(v, unit, rawUnit) ?? (v == null || !Number.isFinite(Number(v)) ? null : (rawUnit && rawUnit === unit ? Number(v) : rawUnit === 'ms' && unit === 's' ? Number(v) / 1000 : unit === 's' ? Number(v) / 1000 : Number(v)));
   }
   function perfSkipLabel(row) {
     return globalThis.PerfRules?.perfSkipLabel?.(row) || null;
   }
-  function perfFmtBudget(budget, unit) {
-    const num = perfStoredToDisplay(budget, unit);
+  function perfFmtBudget(budget, unit, rawUnit) {
+    const num = perfStoredToDisplay(budget, unit, rawUnit);
     if (num == null) return null;
     return `${Number(num.toFixed(1)).toString()} ${unit}`;
   }
-  function perfDisplayPoints(points, unit) {
+  function perfDisplayPoints(points, unit, rawUnit) {
     return points.map((p) => ({
       ...p,
-      value: p.value == null ? null : perfStoredToDisplay(p.value, unit),
-      budget: p.budget == null ? null : perfStoredToDisplay(p.budget, unit),
+      value: p.value == null ? null : perfStoredToDisplay(p.value, unit, rawUnit),
+      budget: p.budget == null ? null : perfStoredToDisplay(p.budget, unit, rawUnit),
     }));
   }
   function perfTrendSvg(points, budget, unit, activeDay) {
@@ -4039,7 +4039,7 @@
     const yAt = (v) => top + (1 - v / maxV) * (h - top - bottom);
     const grid = [maxV, maxV / 2, 0].map((v) => `<line class="stabs-grid" x1="${left}" x2="${w - right}" y1="${yAt(v).toFixed(1)}" y2="${yAt(v).toFixed(1)}"></line><text class="stabs-tick" x="${left - 7}" y="${(yAt(v) + 4).toFixed(1)}" text-anchor="end">${esc(Number(v.toFixed(1)).toString())}</text>`).join('');
     const budgetLine = Number(budget) > 0
-      ? `<line class="perf-budget-line" x1="${left}" x2="${w - right}" y1="${yAt(Number(budget)).toFixed(1)}" y2="${yAt(Number(budget)).toFixed(1)}"></line><text class="perf-budget-lbl" x="${w - right}" y="${(yAt(Number(budget)) - 4).toFixed(1)}" text-anchor="end">预算 ${esc(budget)}${esc(unit)}</text>`
+      ? `<line class="perf-budget-line" x1="${left}" x2="${w - right}" y1="${yAt(Number(budget)).toFixed(1)}" y2="${yAt(Number(budget)).toFixed(1)}"></line><text class="perf-budget-lbl" x="${w - right}" y="${(yAt(Number(budget)) - 4).toFixed(1)}" text-anchor="end">预算 ${esc(budget)} ${esc(unit)}</text>`
       : '';
     // Break polyline across null/unmeasured gaps (never fabricate 0 or connect across gaps).
     const segs = []; let cur = [];
@@ -4218,7 +4218,7 @@
       const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtRow(firstRow, m.unit) : '未测量';
       const tone = st === 'hang' || st === 'reg2' ? 'bad' : st === 'reg1' ? 'warn' : st === 'ok' ? 'good' : 'empty';
       const daySts = visibleDays.map((_, i) => metricStatusAt(m.key, i));
-      const budgetTxt = firstRow?.budget != null ? perfFmtBudget(firstRow.budget, m.unit) : null;
+      const budgetTxt = firstRow?.budget != null ? perfFmtBudget(firstRow.budget, m.unit, firstRow.raw_unit) : null;
       const subCount = m.key === 'chat'
         ? `${n(measuredCnt)}/${n(comps.length)} 段实测`
         : (skippedCnt ? `${n(measuredCnt)}/${n(comps.length)} 组件实测` : `${n(comps.length)} 组件`);
@@ -4245,7 +4245,7 @@
       const isSel = c === activeComp;
       const rowCls = st === 'hang' || st === 'reg2' ? 'failed' : st === 'reg1' ? 'flaky' : '';
       const daySts = visibleDays.map((_, i) => compStatusAt(activeMetric.key, c, i));
-      const budgetTxt = r?.budget != null ? perfFmtBudget(r.budget, activeMetric.unit) : null;
+      const budgetTxt = r?.budget != null ? perfFmtBudget(r.budget, activeMetric.unit, r.raw_unit) : null;
       return `<button type="button" class="e2eg-row perf-row ${rowCls}${isSel ? ' on' : ''}" data-perf-comp="${esc(c)}" aria-pressed="${isSel}">
         <div class="e2eg-row-main">
           <div class="e2eg-row-top">${badgeHtml}<code class="e2eg-row-title">${esc(c)}</code></div>
@@ -4261,7 +4261,7 @@
       const st = compStatusAt(activeMetric.key, activeComp, activeIdx);
       const pts = visibleDays.map((dy) => {
         const row = rowAt(activeMetric.key, activeComp, dy);
-        return { day: dy, value: row?.durationMs ?? null, verdict: row?.verdict || '', budget: row?.budget ?? null, run_id: row?.run_id || '', note: row?.note || '' };
+        return { day: dy, value: row?.durationMs ?? null, verdict: row?.verdict || '', budget: row?.budget ?? null, run_id: row?.run_id || '', note: row?.note || '', raw_unit: row?.raw_unit ?? null };
       });
       const budgetVal = r?.budget ?? pts.findLast((p) => p.budget != null)?.budget ?? null;
       const noteText = r?.note || pts.findLast((p) => p.note)?.note || '';
@@ -4269,9 +4269,10 @@
       const skipLbl = st === 'none' ? perfSkipLabel(r) : null;
       const statusLbl = st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : (skipLbl || '未测量');
       const badgeHtml = skipLbl ? badge(skipLbl, '') : perfBadge(st);
-      const displayPts = perfDisplayPoints(pts, activeMetric.unit);
-      const displayBudget = perfStoredToDisplay(budgetVal, activeMetric.unit);
-      const budgetTxt = budgetVal != null ? perfFmtBudget(budgetVal, activeMetric.unit) : null;
+      const rawUnit = r?.raw_unit ?? pts.findLast((p) => p.value != null || p.budget != null)?.raw_unit ?? null;
+      const displayPts = perfDisplayPoints(pts, activeMetric.unit, rawUnit);
+      const displayBudget = perfStoredToDisplay(budgetVal, activeMetric.unit, rawUnit);
+      const budgetTxt = budgetVal != null ? perfFmtBudget(budgetVal, activeMetric.unit, rawUnit) : null;
       drawerHtml = `<div class="e2eg-drawer-head">
           <div class="e2eg-drawer-tags"><span class="stabs-tag">${esc(view.machine)} · ${activeMetric.num} ${esc(activeMetric.name)}</span>${badgeHtml}</div>
           <h4 class="e2eg-drawer-title"><code>${esc(activeComp)}</code></h4>

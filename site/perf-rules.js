@@ -21,17 +21,31 @@ function preferPerfDayRow(existing, candidate) {
 
 /**
  * Convert a stored CI value into the board display unit.
+ *
  * Install rows keep durationMs/budget in milliseconds; PERF_METRICS unit is seconds.
+ * size.json installer MB values are stuffed into durationMs (contract debt); the board
+ * exposes that producer truth via row.raw_unit so this function prefers it when available.
+ *
+ * rawUnit (optional, from row.raw_unit): physical unit as written by the CI producer
+ *   ('ms' | 'MB' | '处'). When present we trust it and only convert if display unit differs.
+ * When absent we fall back to the legacy PERF_METRICS.contract: divide by 1000 only
+ * for unit==='s' (install card).
  */
-function perfStoredToDisplay(v, unit) {
+function perfStoredToDisplay(v, unit, rawUnit) {
   if (v == null || !Number.isFinite(Number(v))) return null;
   const num = Number(v);
+  if (rawUnit) {
+    if (rawUnit === unit) return num;
+    if (rawUnit === 'ms' && unit === 's') return num / 1000;
+    // Producer truth says something we don't expect — fall through to contract below.
+  }
+  // Legacy contract: only install card divides ms → s.
   if (unit === 's') return num / 1000;
   return num;
 }
 
-function perfFmtNumber(v, unit) {
-  const num = perfStoredToDisplay(v, unit);
+function perfFmtNumber(v, unit, rawUnit) {
+  const num = perfStoredToDisplay(v, unit, rawUnit);
   if (num == null) return null;
   const txt = Math.abs(num) >= 1000 && unit === 'ms'
     ? Number(num).toLocaleString('zh-CN', { maximumFractionDigits: 0 })
@@ -58,7 +72,7 @@ function perfSkipLabel(row) {
  */
 function perfFmtRow(row, unit) {
   if (!row) return '未测量';
-  const numbered = perfFmtNumber(row.durationMs, unit);
+  const numbered = perfFmtNumber(row.durationMs, unit, row.raw_unit);
   if (numbered != null) return numbered;
   const skip = perfSkipLabel(row);
   if (skip) return skip;
