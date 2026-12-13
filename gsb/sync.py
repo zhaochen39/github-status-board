@@ -20,7 +20,9 @@ PARSER_VERSION = 6
 # Separate from PARSER_VERSION: bumping the report parser would re-download huge
 # e2e-results ZIPs. Perf ingest only needs another look at desktop runs that
 # never attached perf-metrics-* (those artifact IDs were never in inspected).
-PERF_INGEST_VERSION = 1
+# 2: perf artifacts are named by metric (perf-<metric id>-<platform>.json), so
+# runs inspected while only the legacy names were readable are read again.
+PERF_INGEST_VERSION = 2
 PERF_BACKFILL_LIMIT = 40
 PERF_PENDING_SLOTS = 12
 

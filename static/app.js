@@ -3965,7 +3965,7 @@
     { key: 'install', num: '②', name: '安装时长', unit: 's', sub: 'ditto / NSIS 真实安装计时' },
     { key: 'first', num: '③', name: '首次初始化', unit: 'ms', sub: 'first session · shell 域组件' },
     { key: 'warm', num: '④', name: '热启动', unit: 'ms', sub: 'warm session · 热重启链路' },
-    { key: 'chat', num: '⑤', name: '首对话 (8段)', unit: 'ms', sub: 'api 域 8 段配对（run-enqueue → recording-done）' },
+    { key: 'chat', num: '⑤', name: '首对话 (9项)', unit: 'ms', sub: 'api 域 9 项 = 8 段（run-enqueue → recording-done）+ 窗口总时长 first-chat-e2e' },
     { key: 'uninstall', num: '⑥', name: '卸载残留', unit: '处', sub: '进程 / 端口 / 数据目录足迹扫描' },
   ];
   function perfDemoData() {
@@ -4136,7 +4136,7 @@
     html += sectionHead('性能六指标看板', '桌面端全生命周期看护（①安装包 · ②安装时长 · ③首次初始化 · ④热启动 · ⑤首对话 · ⑥卸载残留）· 同机位趋势严格隔离');
 
     if (!realPerf) {
-      html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? '当前分支线尚未采集到 perf-metrics 产物（正在展示六指标契约示例预览）' : '尚未采集到 perf-metrics 产物'}</div><div>待 CI 上传 <code>perf-metrics</code> 或 <code>perf-metrics-&lt;平台&gt;-&lt;sha&gt;</code> 产物（如 <code>perf-metrics-macos-arm64-…</code> / <code>perf-metrics-windows-x64-…</code>，含 <code>size.json</code> / <code>install.json</code> / <code>sessions.json</code> / <code>uninstall.json</code>）后，将自动切换为真实实测数据。<button type="button" class="btn small" style="margin-left:8px" data-perf-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
+      html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? '当前分支线尚未采集到 perf-metrics 产物（正在展示六指标契约示例预览）' : '尚未采集到 perf-metrics 产物'}</div><div>待 CI 上传 <code>perf-metrics</code> 或 <code>perf-metrics-&lt;平台&gt;-&lt;sha&gt;</code> 产物（如 <code>perf-metrics-macos-arm64-…</code> / <code>perf-metrics-windows-x64-…</code>，含按指标命名的 <code>perf-1-installer-size-*.json</code> … <code>perf-6-uninstall-residue-*.json</code>）后，将自动切换为真实实测数据。<button type="button" class="btn small" style="margin-left:8px" data-perf-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
       if (!source) return html;
     }
 
@@ -4372,10 +4372,10 @@
         machineNotes.push(`${missingPlats.join(' / ')} 当前分支线暂无 perf-metrics 产物（CI 尚未成功上传），可在上方机位栏切换查看待采集状态。`);
       }
       if (/linux/i.test(view.machine) && missingLaunch.length) {
-        machineNotes.push(`当前 Linux 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产品是单文件二进制（无 Electron 桌面安装包），CI 只上传 size/extract/uninstall，不写 sessions.json；不是看板漏收。`);
+        machineNotes.push(`当前 Linux 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产品是单文件二进制（无 Electron 桌面安装包），CI 只产出 ①②⑥ 与 ⑤（perf-5-first-chat-linux.json），无 shell 会话故不写 ③/④；不是看板漏收。`);
       }
       if (/win/i.test(view.machine) && missingLaunch.length) {
-        machineNotes.push(`当前 Windows 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产物无 sessions.json（workflow 未跑 smoke 或 smoke 未齐），不是看板漏收。`);
+        machineNotes.push(`当前 Windows 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产物无对应 perf-3/4/5-*-win.json（workflow 未跑 smoke 或 smoke 未齐），不是看板漏收。`);
       }
     }
     const machineNoteHtml = machineNotes.length

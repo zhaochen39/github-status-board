@@ -1,4 +1,4 @@
-"""Parse desktop performance 6-metric artifacts (size / install / sessions / uninstall JSON)."""
+"""Parse desktop performance 6-metric artifacts (size / install / cold / warm / chat / uninstall JSON)."""
 from __future__ import annotations
 
 import io
@@ -10,26 +10,59 @@ import zipfile
 # perf-smoke-shell-log-* is a log bundle, not metrics.
 PERF_ARTIFACT_NAME = re.compile(r"^perf-metrics(?:-|$)", re.I)
 
+# Bumped when the reader learns new artifact files. Cached / already inspected
+# perf artifacts are then read again, without re-downloading the large test
+# report artifacts that key off the report parser version.
+PERF_PARSER_VERSION = 2
+
 
 def is_perf_artifact(name) -> bool:
     return bool(PERF_ARTIFACT_NAME.match(str(name or "")))
 
 
-PERF_FILES = ("size.json", "install.json", "sessions.json", "uninstall.json")
 CHAT_COMPONENTS = frozenset({
     "run-enqueue", "run-schedule", "agent-build", "skills-list",
     "skills-import", "model-dispatch", "first-byte", "recording-done",
     "first-chat-e2e",      # 首对话窗口总时长：归入⑤chat，避免落在③/④
 })
 
-# Physical units written by CI into durationMs / budget fields per file contract.
-# size.json installer MB values are stuffed into durationMs (contract debt);
-# everything else is genuine milliseconds.
-_KIND_UNIT_OVERRIDE = {
-    "uninstall": "处",
-    "size": "MB",
-    "install": "ms",        # installer.durationMs 是毫秒；UI 卡 unit='s' 会除 1000
+# Metric files named by metric: perf-<metric id>-<win|mac|linux>.json.
+# Metric id -> (board metric key, physical unit written by the CI producer).
+PERF_METRIC_IDS = {
+    "1-installer-size": ("size", "MB"),
+    "2-install-duration": ("install", "ms"),
+    "3-cold-start": ("first", "ms"),
+    "4-warm-start": ("warm", "ms"),
+    "5-first-chat": ("chat", "ms"),
+    "6-uninstall-residue": ("uninstall", "处"),
 }
+PERF_METRIC_FILE = re.compile(r"^perf-([0-9]-[a-z-]+)-(?:win|mac|linux)\.json$")
+
+# Pre-rename names, still inside the artifact retention window. sessions.json
+# held ③④⑤ together, so it carries no single metric key.
+LEGACY_METRIC_FILES = {
+    "size.json": ("size", "MB"),
+    "install.json": ("install", "ms"),
+    "sessions.json": (None, "ms"),
+    "uninstall.json": ("uninstall", "处"),
+}
+
+# Legacy fallbacks shared by ③④⑤; a new file for any of them retires sessions.json.
+LEGACY_SESSIONS_METRICS = frozenset({"first", "warm", "chat"})
+
+
+def _metric_file(base: str) -> tuple[str | None, str, bool] | None:
+    """(metric key or None, raw unit, is_new_name) for a perf file name, else None.
+
+    Helper files (perf-history-*, perf-capability-*, perf-6-residue-scan-targets-*)
+    are not one of the six metrics and are never read as rows.
+    """
+    match = PERF_METRIC_FILE.match(base)
+    if match:
+        spec = PERF_METRIC_IDS.get(match.group(1))
+        return (spec[0], spec[1], True) if spec else None
+    spec = LEGACY_METRIC_FILES.get(base)
+    return (spec[0], spec[1], False) if spec else None
 
 
 def _infer_metric(file_name: str, row: dict) -> str:
@@ -70,7 +103,7 @@ def _infer_raw_unit(file_name: str, doc_kind: str | None) -> str | None:
     return None
 
 
-def _extract_rows(file_name: str, doc) -> tuple[str | None, list[dict]]:
+def _extract_rows(file_name: str, doc, metric: str | None = None, raw_unit: str | None = None) -> tuple[str | None, list[dict]]:
     machine = None
     raw_rows = []
     top_kind = None
@@ -92,7 +125,8 @@ def _extract_rows(file_name: str, doc) -> tuple[str | None, list[dict]]:
                                     raw_rows.append({"sessionKind": sk, **item})
     elif isinstance(doc, list):
         raw_rows = doc
-    raw_unit = _infer_raw_unit(file_name, top_kind)
+    if raw_unit is None:
+        raw_unit = _infer_raw_unit(file_name, top_kind)
     rows = []
     for item in raw_rows:
         if not isinstance(item, dict) or not item.get("component"):
@@ -106,10 +140,12 @@ def _extract_rows(file_name: str, doc) -> tuple[str | None, list[dict]]:
         num_budget = float(budget) if isinstance(budget, (int, float)) and not isinstance(budget, bool) else None
         verdict = str(item.get("verdict") or ("skipped" if num_val is None else "ok")).strip().lower()
         note = str(item.get("note") or item.get("missing") or "").strip()[:240]
+        # A file named by metric is that metric; rows keep their own sessionKind.
+        row_metric = metric or _infer_metric(file_name, item)
         rows.append({
             "component": str(item["component"])[:120],
-            "metric": _infer_metric(file_name, item),
-            "sessionKind": str(item.get("sessionKind") or _infer_metric(file_name, item))[:32],
+            "metric": row_metric,
+            "sessionKind": str(item.get("sessionKind") or row_metric)[:32],
             "durationMs": num_val,
             "budget": num_budget,
             "verdict": verdict,
@@ -123,15 +159,29 @@ def parse_perf_zip(zf: zipfile.ZipFile, names: list[str]) -> dict | None:
     """Extract normalized 6-metric performance rows from a perf-metrics artifact ZIP."""
     machine = None
     rows: list[dict] = []
+    files = []
     for entry in names:
         base = entry.rsplit("/", 1)[-1].lower()
-        if base not in PERF_FILES:
-            continue
+        spec = _metric_file(base)
+        if spec:
+            files.append((entry, base, spec[0], spec[1], spec[2]))
+    new_metrics = {metric for _entry, _base, metric, _unit, is_new in files if is_new and metric}
+
+    def keep(file) -> bool:
+        _entry, _base, metric, _unit, is_new = file
+        if is_new:
+            return True
+        if metric is None:      # legacy sessions.json carried ③④⑤ together
+            return not (new_metrics & LEGACY_SESSIONS_METRICS)
+        return metric not in new_metrics
+
+    # New names win: a legacy file is only read when its metric has no new file.
+    for entry, base, metric, raw_unit, _is_new in filter(keep, files):
         try:
             doc = json.loads(zf.read(entry))
         except (ValueError, KeyError, zipfile.BadZipFile):
             continue
-        found_machine, found_rows = _extract_rows(base, doc)
+        found_machine, found_rows = _extract_rows(base, doc, metric, raw_unit)
         if found_machine and not machine:
             machine = found_machine
         rows.extend(found_rows)
