@@ -53,6 +53,11 @@ class Source:
             return {'total_count':len(rows),'workflow_runs':deepcopy(rows[start:min(start+100,1000)])}
         elif path.endswith('/jobs'):return {'jobs':[]}
         elif path.endswith('/artifacts'):return {'artifacts':[]}
+        elif '/actions/runs/' in path:
+            # One run, as the rerun sweep re-reads it.
+            row=next((r for r in self.runs if r['id']==int(path.rsplit('/',1)[-1])),None)
+            if row is None:raise AssertionError(path)
+            return deepcopy(row)
         else:raise AssertionError(path)
         start=(p['page']-1)*100
         return deepcopy(rows[start:start+100])

@@ -567,7 +567,7 @@ class Sync:
         it and only a webhook hint would refresh it. Re-read a bounded set of the
         most recently updated runs, so the new attempt gets its own record and jobs.
         """
-        cutoff = stamp(date(self.now) - timedelta(hours=hours))
+        cutoff = stamp(self.now - timedelta(hours=hours))
         latest = {}
         for _key, row in self.history.rows("runs"):
             updated = row.get("updated_at") or ""
