@@ -560,6 +560,31 @@ class Sync:
             saved.downloaded = max(saved.downloaded, getattr(self.gh, "downloaded", 0))
             self.gh = saved
 
+    def sweep_reruns(self, hours=48, limit=25):
+        """Refresh tracked runs that changed recently, catching unannounced reruns.
+
+        A rerun keeps the run's creation time, so the created-time scan never sees
+        it and only a webhook hint would refresh it. Re-read a bounded set of the
+        most recently updated runs, so the new attempt gets its own record and jobs.
+        """
+        cutoff = stamp(date(self.now) - timedelta(hours=hours))
+        latest = {}
+        for _key, row in self.history.rows("runs"):
+            updated = row.get("updated_at") or ""
+            if updated < cutoff or not isinstance(row.get("id"), int):
+                continue
+            attempt = row.get("attempt") or 1
+            known = latest.get(row["id"])
+            if not known or attempt > known[1] or (attempt == known[1] and updated > known[0]):
+                latest[row["id"]] = (updated, attempt)
+        for run_id, _info in sorted(latest.items(), key=lambda item: item[1][0], reverse=True)[:limit]:
+            try:
+                self.save_run(self.gh.get(self.base + f"/actions/runs/{run_id}"))
+            except GitHubError as err:
+                self.state["errors"]["rerun:" + str(run_id)] = {"kind": err.kind, "at": stamp(self.now)}
+                continue
+            self.state["errors"].pop("rerun:" + str(run_id), None)
+
     def collect(self, changed_runs=()):
         self.changed_jobs = []
         self.meta = self.gh.get(self.base)
@@ -570,6 +595,7 @@ class Sync:
         self.guarded("perf_backfill", lambda: self.queue_perf_backfill())
         self.guarded("perf_details", lambda: self.pending_perf())
         self.guarded("reruns", lambda: self.refresh_changed_runs(changed_runs))
+        self.guarded("rerun_sweep", lambda: self.sweep_reruns())
         self.guarded("rerun_details", lambda: self.pending(count=20, priority={"run:" + key for _, key in self.changed_jobs}, only_priority=True))
         # Fair lane budgets prevent a large initial backfill starving live data.
         for mode in ("incremental", "backfill"):

@@ -393,17 +393,45 @@ def window_runs(snapshot):
     for row in (snapshot.get("quality") or {}).get("runs", []):
         if isinstance(row, dict) and isinstance(row.get("id"), int):
             runs.setdefault(row["id"], row)
+    # Lane cells carry no timing, and the attempt that uploaded an artifact is only
+    # known against the attempt's start, which the quality rows keep.
+    for row in (snapshot.get("quality") or {}).get("runs", []):
+        cell = runs.get(row.get("id")) if isinstance(row, dict) else None
+        if not cell:
+            continue
+        for field in ("started_at", "updated_at", "attempt", "status", "conclusion"):
+            if row.get(field) is not None:
+                cell[field] = row[field]
     return runs
+
+
+def _attempt_of(artifact, run):
+    """The attempt that uploaded the artifact.
+
+    A rerun restarts the run, so an artifact created before the latest attempt
+    started belongs to the attempt before it.
+    """
+    attempt = int(run.get("attempt") or 1)
+    started, created = run.get("started_at"), artifact.get("created_at")
+    if attempt > 1 and started and created and created < started:
+        return attempt - 1
+    return attempt
 
 
 def _meta(artifact, run, repo):
     source = artifact.get("workflow_run") or {}
     run_id = source.get("id")
+    attempt = _attempt_of(artifact, run)
+    latest = int(run.get("attempt") or 1)
     return {"artifact_id": artifact["id"], "run_id": run_id, "branch": run.get("branch") or source.get("head_branch"),
             "sha": source.get("head_sha") or run.get("sha"), "event": run.get("event"), "title": run.get("title"),
             "created_at": artifact.get("created_at"), "run_created_at": run.get("created_at"),
-            "attempt": run.get("attempt", 1), "conclusion": run.get("conclusion"),
-            "status_run": run.get("status"), "expires_at": artifact.get("expires_at"),
+            "attempt": attempt,
+            # An earlier attempt's own outcome is not in this snapshot; never
+            # label it with the latest attempt's result.
+            "conclusion": run.get("conclusion") if attempt == latest else None,
+            "status_run": run.get("status") if attempt == latest else None,
+            "expires_at": artifact.get("expires_at"),
             "run_url": f"https://github.com/{repo}/actions/runs/{run_id}",
             "artifact_url": f"https://github.com/{repo}/actions/runs/{run_id}/artifacts/{artifact['id']}",
             # Fork pull requests upload artifacts too; their HTML is never served from the board.
