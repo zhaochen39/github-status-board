@@ -560,24 +560,49 @@ class Sync:
             saved.downloaded = max(saved.downloaded, getattr(self.gh, "downloaded", 0))
             self.gh = saved
 
+    @staticmethod
+    def _rerun_evidence(row):
+        """True when the stored record already shows artifacts the run produced after it.
+
+        An artifact created after the record's updated_at, or two artifacts under one
+        name, means the run was rerun (or kept producing) and the record is stale.
+        """
+        updated = row.get("updated_at") or ""
+        names = {}
+        for entry in row.get("tests") or []:
+            name = entry.get("name")
+            if not name:
+                continue
+            names[name] = names.get(name, 0) + 1
+            created = entry.get("created_at") or ""
+            if updated and created and created > updated:
+                return True
+        return any(count > 1 for count in names.values())
+
     def sweep_reruns(self, hours=48, limit=25):
-        """Refresh tracked runs that changed recently, catching unannounced reruns.
+        """Refresh runs whose stored record no longer matches what the run produced.
 
         A rerun keeps the run's creation time, so the created-time scan never sees
-        it and only a webhook hint would refresh it. Re-read a bounded set of the
-        most recently updated runs, so the new attempt gets its own record and jobs.
+        it and only a webhook hint would refresh it. Runs that already show rerun
+        evidence come first, then the ones that changed recently, so a rerun that
+        happened long ago is still picked up: the new attempt gets its own record
+        and jobs.
         """
         cutoff = stamp(self.now - timedelta(hours=hours))
         latest = {}
         for _key, row in self.history.rows("runs"):
+            run_id = row.get("id")
+            if not isinstance(run_id, int):
+                continue
             updated = row.get("updated_at") or ""
-            if updated < cutoff or not isinstance(row.get("id"), int):
+            evidence = self._rerun_evidence(row)
+            if updated < cutoff and not evidence:
                 continue
             attempt = row.get("attempt") or 1
-            known = latest.get(row["id"])
-            if not known or attempt > known[1] or (attempt == known[1] and updated > known[0]):
-                latest[row["id"]] = (updated, attempt)
-        for run_id, _info in sorted(latest.items(), key=lambda item: item[1][0], reverse=True)[:limit]:
+            known = latest.get(run_id)
+            if not known or attempt > known[2]:
+                latest[run_id] = (1 if evidence else 0, updated, attempt)
+        for run_id, _info in sorted(latest.items(), key=lambda item: (item[1][0], item[1][1]), reverse=True)[:limit]:
             try:
                 self.save_run(self.gh.get(self.base + f"/actions/runs/{run_id}"))
             except GitHubError as err:
