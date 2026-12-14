@@ -53,7 +53,12 @@ def slim_run(run, rules):
 def run_details(gh, cfg, run, *, cache=None, parser_version=None):
     base = f"/repos/{cfg.repo}/actions/runs/{run['id']}"
     try:
-        jobs = gh.paginate(base + f"/attempts/{run['attempt']}/jobs", key="jobs", max_pages=2)
+        try:
+            jobs = gh.paginate(base + f"/attempts/{run['attempt']}/jobs", key="jobs", max_pages=2)
+        except GitHubError:
+            # Large runs answer 5xx at 100 jobs per page; the same listing works in
+            # smaller pages, and a rerun's jobs are what the board shows for it.
+            jobs = gh.paginate(base + f"/attempts/{run['attempt']}/jobs", {"per_page": 30}, key="jobs", max_pages=6)
         run["jobs"] = [{"name": j.get("name"), "status": j.get("status"), "conclusion": j.get("conclusion"),
                         "url": j.get("html_url"), "failed_steps": [s["name"] for s in j.get("steps", []) if s.get("conclusion") == "failure"]}
                        for j in jobs]

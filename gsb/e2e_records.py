@@ -405,6 +405,25 @@ def window_runs(snapshot):
     return runs
 
 
+def _fill_attempt_starts(root, window):
+    """Give reruns the start time of their latest attempt.
+
+    Lane cells carry no timing, so without this an artifact of an earlier attempt
+    would be attributed to the latest one. The stored record of that attempt keeps
+    the start time GitHub reports for it.
+    """
+    from .history import History
+
+    history = History(root)
+    for run_id, run in window.items():
+        attempt = int(run.get("attempt") or 1)
+        if attempt <= 1:
+            continue
+        row = history.get("runs", f"{run_id}-{attempt}") or {}
+        if row.get("started_at"):
+            run["started_at"] = row["started_at"]
+
+
 def _attempt_of(artifact, run):
     """The attempt that uploaded the artifact.
 
@@ -494,6 +513,7 @@ def refresh(gh, repo, root, snapshot, now, *, bundle=None, downloads=MAX_DOWNLOA
     previous = read_json(root / INDEX, {}) or {}
     old = {r["artifact_id"]: r for r in previous.get("records", []) if isinstance(r, dict) and isinstance(r.get("artifact_id"), int)}
     window = window_runs(snapshot)
+    _fill_attempt_starts(root, window)
     listing = "ok"
     try:
         # One page, newest first, and no stored position: older history is never walked.
@@ -543,16 +563,21 @@ def refresh(gh, repo, root, snapshot, now, *, bundle=None, downloads=MAX_DOWNLOA
     records, fetched, downloaded = [], 0, 0
     for artifact in candidates:
         prior = old.get(artifact["id"])
+        run = window.get((artifact.get("workflow_run") or {}).get("id")) or {}
         if artifact.get("stored") or (prior and not prior.get("summary_only") and prior.get("version") == VERSION and prior.get("status") in ("ready", "unreadable", "empty", "too_large")):
             if prior:
-                records.append({**prior, "expires_at": artifact.get("expires_at") or prior.get("expires_at")})
+                # A rerun changes which attempt owns the artifact and the run's own
+                # outcome. The parsed totals stay; the run metadata must not go stale.
+                fresh = {k: _meta(artifact, run, repo)[k] for k in ("attempt", "conclusion", "status_run")} if run and not artifact.get("stored") else {}
+                records.append({**prior, **fresh, "expires_at": artifact.get("expires_at") or prior.get("expires_at")})
             continue
         record = {**_meta(artifact, window[artifact["workflow_run"]["id"]], repo), "version": VERSION, "status": "pending",
                   "totals": None, "steps": None, "bundle": None, "reports": []}
         # Replace only after a usable record is built. Preserve the old version
         # and bundle even for records waiting behind this collection's two slots.
-        records.append({**prior, "expires_at": artifact.get("expires_at") or prior.get("expires_at")}
-                       if prior and prior.get("status") == "ready" else record)
+        kept = {**prior, **{k: record[k] for k in ("attempt", "conclusion", "status_run")},
+                "expires_at": artifact.get("expires_at") or prior.get("expires_at")} if prior and prior.get("status") == "ready" else record
+        records.append(kept)
         if (artifact.get("size_in_bytes") or 0) > max_bytes:
             record["status"] = "too_large"
             continue

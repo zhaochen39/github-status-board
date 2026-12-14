@@ -61,12 +61,15 @@ class Budget:
 
     def paginate(self, path, params=None, *, key=None, max_pages=None):
         # max_pages from the old collector is intentionally not a retention cap.
+        # A caller may ask for smaller pages: large job listings answer 5xx at 100.
+        params = dict(params or {})
+        size = int(params.get("per_page") or 100)
         out, page = [], 1
         while True:
-            data = self.get(path, {**(params or {}), "per_page": 100, "page": page})
+            data = self.get(path, {**params, "per_page": size, "page": page})
             rows = data[key] if key else data
             out.extend(rows)
-            if len(rows) < 100:
+            if len(rows) < size:
                 return out
             page += 1
 
@@ -106,6 +109,7 @@ class Sync:
         if self.state["schema"] != 1 or self.state["repository"].lower() != repo.lower():
             raise ValueError("sync state belongs to a different repository or schema")
         self.base = f"/repos/{repo}"
+        self.swept_jobs = []
         self.cfg = Config(repo=repo)
         self.tagged = TaggedStore(read_json(self.history.root / ".sync/tagged.json", None))
         if not self.state.get("migrated"):
@@ -642,9 +646,13 @@ class Sync:
                 # the request budget that nightly and perf details need.
                 continue
             self.save_run(raw)
+            # The new attempt needs its jobs and artifacts before the board can show
+            # its result; without priority the detail job waits behind the backlog.
+            self.swept_jobs.append(History.key("runs", slim_run(raw, self.settings.get("workflows", {}))))
 
     def collect(self, changed_runs=()):
         self.changed_jobs = []
+        self.swept_jobs = []
         self.meta = self.gh.get(self.base)
         if self.meta.get("private") or self.meta.get("visibility", "public") != "public":
             raise ValueError("public dashboard requires a public source")
@@ -654,7 +662,8 @@ class Sync:
         self.guarded("perf_details", lambda: self.pending_perf())
         self.guarded("reruns", lambda: self.refresh_changed_runs(changed_runs))
         self.guarded("rerun_sweep", lambda: self.sweep_reruns())
-        self.guarded("rerun_details", lambda: self.pending(count=20, priority={"run:" + key for _, key in self.changed_jobs}, only_priority=True))
+        swept = {"run:" + key for key in self.swept_jobs}
+        self.guarded("rerun_details", lambda: self.pending(count=20, priority={"run:" + key for _, key in self.changed_jobs} | swept, only_priority=True))
         # Fair lane budgets prevent a large initial backfill starving live data.
         for mode in ("incremental", "backfill"):
             for kind in ("issues", "prs"):
@@ -676,7 +685,7 @@ class Sync:
         # snapshot; re-queue then spend a reserved budget so Windows/macOS
         # perf-metrics land before the general details backlog.
         self.guarded("perf_details_late", lambda: self.late_perf_ingest())
-        self.guarded("details", lambda: self.pending(priority={"run:" + key for _, key in self.changed_jobs}))
+        self.guarded("details", lambda: self.pending(priority={"run:" + key for _, key in self.changed_jobs} | swept))
         self.guarded("tagged", lambda: self.tagged.refresh_schema(self.gh.get_text_file, self.repo))
         self.state["last_poll"] = stamp(self.now)
         return self

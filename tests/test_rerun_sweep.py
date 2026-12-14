@@ -39,7 +39,8 @@ class RerunSweepTests(unittest.TestCase):
                 return run_payload
 
         fake = types.SimpleNamespace(history=history, now=now, gh=FakeGitHub(),
-                                     base="/repos/example/source", state={"errors": {}})
+                                     base="/repos/example/source", state={"errors": {}},
+                                     settings={}, swept_jobs=[])
         fake.save_run = lambda raw: saved.append(raw["id"])
         fake._e2e_artifacts = types.MethodType(Sync._e2e_artifacts, fake)
         fake._rerun_evidence = Sync._rerun_evidence
