@@ -604,11 +604,18 @@ class Sync:
                 latest[run_id] = (1 if evidence else 0, updated, attempt)
         for run_id, _info in sorted(latest.items(), key=lambda item: (item[1][0], item[1][1]), reverse=True)[:limit]:
             try:
-                self.save_run(self.gh.get(self.base + f"/actions/runs/{run_id}"))
+                raw = self.gh.get(self.base + f"/actions/runs/{run_id}")
             except GitHubError as err:
                 self.state["errors"]["rerun:" + str(run_id)] = {"kind": err.kind, "at": stamp(self.now)}
                 continue
             self.state["errors"].pop("rerun:" + str(run_id), None)
+            stored = self.history.get("runs", f"{run_id}-{raw.get('run_attempt', 1)}") or {}
+            if (stored.get("status") == raw.get("status") and stored.get("conclusion") == raw.get("conclusion")
+                    and stored.get("updated_at") == raw.get("updated_at")):
+                # Nothing new on GitHub. Queueing a detail job would only spend
+                # the request budget that nightly and perf details need.
+                continue
+            self.save_run(raw)
 
     def collect(self, changed_runs=()):
         self.changed_jobs = []
