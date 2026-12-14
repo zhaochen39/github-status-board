@@ -91,8 +91,8 @@ def run_details(gh, cfg, run, *, cache=None, parser_version=None):
         previous = cached.get(str(artifact["id"]))
         identity = [run["id"], run["attempt"], artifact["id"], artifact.get("digest"), artifact.get("updated_at"), parser_version]
         if perf_artifact:
-            # Perf artifacts are small: a new perf reader reads them again, while
-            # the large test-report artifacts keep their report parser identity.
+            # An artifact inspected by an older perf reader holds no rows it can
+            # read; without this the same identity keeps it unread forever.
             identity.append(PERF_PARSER_VERSION)
         if previous and (previous.get("counts") is not None or previous.get("perf")) and (previous.get("cache_key") == identity or artifact.get("expired")):
             run["tests"].append(previous)

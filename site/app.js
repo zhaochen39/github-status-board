@@ -3965,7 +3965,7 @@
     { key: 'install', num: '②', name: '安装时长', unit: 's', sub: 'ditto / NSIS 真实安装计时' },
     { key: 'first', num: '③', name: '首次初始化', unit: 'ms', sub: 'first session · shell 域组件' },
     { key: 'warm', num: '④', name: '热启动', unit: 'ms', sub: 'warm session · 热重启链路' },
-    { key: 'chat', num: '⑤', name: '首对话 (9项)', unit: 'ms', sub: 'api 域 9 项 = 8 段（run-enqueue → recording-done）+ 窗口总时长 first-chat-e2e' },
+    { key: 'chat', num: '⑤', name: '首对话 (9段)', unit: 'ms', sub: 'api 域 9 段配对（run-enqueue → first-chat-e2e）' },
     { key: 'uninstall', num: '⑥', name: '卸载残留', unit: '处', sub: '进程 / 端口 / 数据目录足迹扫描' },
   ];
   function perfDemoData() {
@@ -3995,6 +3995,7 @@
       ['run-enqueue', 'chat', 280, [15,18,17,16,19,21,18,20,17,22,18,19,17,26], Array(14).fill('ok')],
       ['run-schedule', 'chat', 280, [8,9,10,9,10,11,9,10,9,11,10,10,9,10], Array(14).fill('ok')],
       ['recording-done', 'chat', 700, [9,10,11,10,11,12,10,11,10,12,10,11,11,10], Array(14).fill('ok')],
+      ['first-chat-e2e', 'chat', 180000, [14200,14500,14800,15100,14900,15300,15600,15800,16000,16200,16500,16800,17100,17400], Array(14).fill('ok')],
       ['residual-data-dir', 'uninstall', 0, [0,0,0,0,0,0,0,0,0,0,0,0,0,1], ['ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','hang'], '检出 ~/.sciencediscovery-cache 未随卸载清理'],
       ['residual-process', 'uninstall', 0, Array(14).fill(0), Array(14).fill('ok')],
       ['residual-port', 'uninstall', 0, Array(14).fill(0), Array(14).fill('ok')],
@@ -4006,6 +4007,7 @@
       ['warmup-done', 'warm', 5000, [1320,1310,1340,1305,1330,1325,1315,1340,1335,1320,1310,1325,1330,1318], Array(14).fill('ok')],
       ['agent-build', 'chat', 2200, [1820,1850,1890,1860,1910,1940,1920,1960,1990,2010,2050,2080,2150,2480], ['ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','ok','regression'], '首次超过预算（单次 REG 预警，尚未两连击）'],
       ['skills-import', 'chat', 1400, [980,1010,1025,1040,1055,1070,1060,1085,1095,1110,1105,1120,1150,1180], Array(14).fill('ok')],
+      ['first-chat-e2e', 'chat', 180000, [14500,14800,15100,15400,15700,16000,16300,16600,16900,17200,17500,17800,18100,18400], Array(14).fill('ok')],
       ['residual-data-dir', 'uninstall', 0, Array(14).fill(0), Array(14).fill('ok')],
     ];
     const linuxDefs = [
@@ -4030,6 +4032,7 @@
       ['run-enqueue', 'chat', 280, [14,15,14,16,15,16,15,16,15,17,15,16,15,15], Array(14).fill('ok')],
       ['run-schedule', 'chat', 280, [7,8,8,8,9,9,8,9,8,9,8,9,8,8], Array(14).fill('ok')],
       ['recording-done', 'chat', 700, [8,9,9,9,10,9,9,10,9,10,9,9,10,9], Array(14).fill('ok')],
+      ['first-chat-e2e', 'chat', 180000, [5200,5250,5300,5350,5400,5450,5500,5550,5600,5650,5700,5750,5800,5850], Array(14).fill('ok')],
       ['residual-data-dir', 'uninstall', 0, Array(14).fill(0), Array(14).fill('ok')],
       ['residual-process', 'uninstall', 0, Array(14).fill(0), Array(14).fill('ok')],
       ['residual-port', 'uninstall', 0, Array(14).fill(0), Array(14).fill('ok')],
@@ -4136,7 +4139,7 @@
     html += sectionHead('性能六指标看板', '桌面端全生命周期看护（①安装包 · ②安装时长 · ③首次初始化 · ④热启动 · ⑤首对话 · ⑥卸载残留）· 同机位趋势严格隔离');
 
     if (!realPerf) {
-      html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? '当前分支线尚未采集到 perf-metrics 产物（正在展示六指标契约示例预览）' : '尚未采集到 perf-metrics 产物'}</div><div>待 CI 上传 <code>perf-metrics</code> 或 <code>perf-metrics-&lt;平台&gt;-&lt;sha&gt;</code> 产物（如 <code>perf-metrics-macos-arm64-…</code> / <code>perf-metrics-windows-x64-…</code>，含按指标命名的 <code>perf-1-installer-size-*.json</code> … <code>perf-6-uninstall-residue-*.json</code>）后，将自动切换为真实实测数据。<button type="button" class="btn small" style="margin-left:8px" data-perf-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
+      html += `<div class="banner warn"><span class="icon">▲</span><div><div class="title">${usingDemo ? '当前分支线尚未采集到 perf-metrics 产物（正在展示六指标契约示例预览）' : '尚未采集到 perf-metrics 产物'}</div><div>待 CI 上传 <code>perf-metrics</code> 或 <code>perf-metrics-&lt;平台&gt;-&lt;sha&gt;</code> 产物（如 <code>perf-metrics-macos-arm64-…</code> / <code>perf-metrics-windows-x64-…</code>，含 <code>perf-1-installer-size-*.json</code>、<code>perf-2-install-duration-*.json</code>、<code>perf-3-cold-start-*.json</code>、<code>perf-4-warm-start-*.json</code>、<code>perf-5-first-chat-*.json</code>、<code>perf-6-uninstall-residue-*.json</code>）后，将自动切换为真实实测数据。旧版 <code>size.json</code> / <code>sessions.json</code> 文件仍可读取。<button type="button" class="btn small" style="margin-left:8px" data-perf-demo="${usingDemo ? '0' : '1'}">${usingDemo ? '关闭示例预览' : '载入示例预览'}</button></div></div></div>`;
       if (!source) return html;
     }
 
@@ -4372,10 +4375,10 @@
         machineNotes.push(`${missingPlats.join(' / ')} 当前分支线暂无 perf-metrics 产物（CI 尚未成功上传），可在上方机位栏切换查看待采集状态。`);
       }
       if (/linux/i.test(view.machine) && missingLaunch.length) {
-        machineNotes.push(`当前 Linux 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产品是单文件二进制（无 Electron 桌面安装包），CI 只产出 ①②⑥ 与 ⑤（perf-5-first-chat-linux.json），无 shell 会话故不写 ③/④；不是看板漏收。`);
+        machineNotes.push(`当前 Linux 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产品是单文件二进制（无 Electron 桌面安装包），CI 只上传 ①②⑤⑥ 中实际测得的指标文件。`);
       }
       if (/win/i.test(view.machine) && missingLaunch.length) {
-        machineNotes.push(`当前 Windows 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：产物无对应 perf-3/4/5-*-win.json（workflow 未跑 smoke 或 smoke 未齐），不是看板漏收。`);
+        machineNotes.push(`当前 Windows 机位缺 ${missingLaunch.map((k) => ({ first: '③首次初始化', warm: '④热启动', chat: '⑤首对话' }[k])).join(' / ')}：对应的 perf-3/4/5 指标文件不存在，说明本次 smoke 未运行或未完成。`);
       }
     }
     const machineNoteHtml = machineNotes.length

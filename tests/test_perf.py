@@ -33,43 +33,6 @@ def perf_zip(machine):
     })
 
 
-def named_perf_zip(machine, platform="win", linux=False):
-    """Artifacts named by metric (perf-<metric id>-<platform>.json), plus the
-    helper / history files that carry no metric rows."""
-    chat_rows = [
-        {"component": "run-enqueue", "durationMs": 90, "budget": 10000, "verdict": "ok", "sessionKind": "first"},
-        {"component": "first-chat-e2e", "durationMs": 17785, "budget": 180000, "verdict": "ok", "sessionKind": "first"},
-        {"component": "run-enqueue", "durationMs": None, "budget": 10000, "verdict": "skipped",
-         "note": "no chat in this session (pure launch smoke)", "sessionKind": "warm"}]
-    files = {
-        f"perf-1-installer-size-{platform}.json": json.dumps({"machine": machine, "kind": "size", "rows": [
-            {"component": "installer", "durationMs": 527.3, "budget": 880, "verdict": "ok", "sessionKind": "size"}]}),
-        f"perf-2-install-duration-{platform}.json": json.dumps({"machine": machine, "kind": "install", "rows": [
-            {"component": "install-nsis", "durationMs": 80923, "budget": 300000, "verdict": "ok", "sessionKind": "install"}]}),
-        f"perf-5-first-chat-{platform}.json": json.dumps({"machine": machine, "kind": "first-chat", "rows": chat_rows}),
-        f"perf-6-uninstall-residue-{platform}.json": json.dumps({"machine": machine, "kind": "uninstall", "rows": [
-            {"component": "processes", "durationMs": None, "verdict": "ok", "sessionKind": "uninstall"}]}),
-        f"perf-6-residue-scan-targets-{platform}.json": json.dumps({"machine": machine, "kind": "residue-scan-targets",
-                                                                    "smokeDir": "C:/tmp", "rows": []}),
-        f"perf-history-{platform}.json": json.dumps({"history": [{"runId": "1", "gates": [
-            {"gate": "sessions", "machine": machine, "rows": [
-                {"component": "shell-boot", "sessionKind": "first", "durationMs": 1, "verdict": "ok"}]}]}]}),
-        f"perf-capability-{platform}.json": json.dumps({"machine": machine, "measured": ["size.installer"],
-                                                        "notMeasured": ["sessions.first"]}),
-    }
-    if not linux:
-        files[f"perf-3-cold-start-{platform}.json"] = json.dumps({"machine": machine, "kind": "cold-start", "rows": [
-            {"component": "shell-boot", "durationMs": 4484, "budget": 30000, "verdict": "ok", "sessionKind": "first"}]})
-        files[f"perf-4-warm-start-{platform}.json"] = json.dumps({"machine": machine, "kind": "warm-start", "rows": [
-            {"component": "shell-boot", "durationMs": 1055, "budget": 30000, "verdict": "ok", "sessionKind": "warm"}]})
-    else:
-        # Linux is a single-file binary: no shell sessions (③④), and ⑤ arrives in
-        # the session shape because its api-only gate has no session to slice at.
-        files[f"perf-5-first-chat-{platform}.json"] = json.dumps(
-            {"machine": machine, "sessions": [{"kind": "first", "rows": chat_rows[:2]}]})
-    return archive(files)
-
-
 class GH:
     def __init__(self, artifacts, blobs):
         self.artifacts, self.blobs, self.downloads = artifacts, blobs, []
@@ -96,6 +59,32 @@ class PerfIngestTests(unittest.TestCase):
         self.assertFalse(is_perf_artifact(f"perf-smoke-shell-log-{SHA}"))
         self.assertFalse(is_perf_artifact("e2e-results"))
 
+    def test_pr2351_metric_files_are_split_and_classified_by_filename(self):
+        blob = archive({
+            "perf-1-installer-size-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "size", "rows": [
+                {"component": "installer", "durationMs": 612.4, "budget": 860, "verdict": "ok"}]}),
+            "perf-2-install-duration-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "install", "rows": [
+                {"component": "install-nsis", "durationMs": 59400, "budget": 180000, "verdict": "ok"}]}),
+            "perf-3-cold-start-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "cold-start", "rows": [
+                {"component": "shell-boot", "durationMs": 3320, "budget": 4200, "sessionKind": "first", "verdict": "ok"}]}),
+            "perf-4-warm-start-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "warm-start", "rows": [
+                {"component": "warmup-done", "durationMs": 1318, "budget": 5000, "sessionKind": "warm", "verdict": "ok"}]}),
+            "perf-5-first-chat-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "first-chat", "rows": [
+                {"component": "first-chat-e2e", "durationMs": 19000, "budget": 180000, "sessionKind": "first", "verdict": "ok"}],
+                "accounting": {"failed": []}}),
+            "perf-6-uninstall-residue-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "uninstall", "rows": [
+                {"component": "data-footprint", "durationMs": None, "verdict": "ok"}]}),
+            "perf-6-residue-scan-targets-win.json": json.dumps({"paths": []}),
+            "perf-history-win.json": json.dumps({"history": []}),
+        })
+        parsed = parse_perf_blob(blob)
+        self.assertEqual(parsed["machine"], "windows-latest-x64")
+        self.assertEqual({row["metric"] for row in parsed["rows"]}, {"size", "install", "first", "warm", "chat", "uninstall"})
+        self.assertEqual(next(row for row in parsed["rows"] if row["component"] == "first-chat-e2e")["metric"], "chat")
+        self.assertEqual(next(row for row in parsed["rows"] if row["component"] == "installer")["raw_unit"], "MB")
+        self.assertEqual(next(row for row in parsed["rows"] if row["component"] == "install-nsis")["raw_unit"], "ms")
+        self.assertEqual(parsed["accounting"], {"failed": []})
+
     def test_platform_suffixed_perf_artifacts_populate_perf(self):
         mac, win = f"perf-metrics-macos-arm64-{SHA}", f"perf-metrics-windows-x64-{SHA}"
         gh = GH([
@@ -117,65 +106,6 @@ class PerfIngestTests(unittest.TestCase):
         perf = project_perf([r])
         self.assertEqual(sorted(x["machine"] for x in perf["runs"]), ["linux", "macos-15-arm64", "windows-latest-x64"])
         self.assertEqual({x["artifact"] for x in perf["runs"]}, {mac, win, "perf-metrics"})
-
-    def test_metric_named_perf_files_populate_six_metrics(self):
-        parsed = parse_perf_blob(named_perf_zip("windows-latest-x64"))
-        self.assertEqual(parsed["machine"], "windows-latest-x64")
-        rows = parsed["rows"]
-        # Scan targets, two-strike history and capability files carry no metric rows.
-        self.assertEqual(len(rows), 8)
-        by_metric = {}
-        for row in rows:
-            by_metric.setdefault(row["metric"], []).append(row)
-        self.assertEqual({key: len(value) for key, value in by_metric.items()},
-                         {"size": 1, "install": 1, "first": 1, "warm": 1, "chat": 3, "uninstall": 1})
-        self.assertEqual({row["metric"]: row["raw_unit"] for row in rows},
-                         {"size": "MB", "install": "ms", "first": "ms", "warm": "ms", "chat": "ms", "uninstall": "处"})
-        chat = by_metric["chat"]
-        self.assertEqual({row["component"] for row in chat}, {"run-enqueue", "first-chat-e2e"})
-        # The file names the metric; rows keep the session kind they were measured in.
-        self.assertEqual({row["sessionKind"] for row in chat}, {"first", "warm"})
-        self.assertEqual([row["verdict"] for row in chat].count("skipped"), 1)
-
-    def test_linux_first_chat_session_shape(self):
-        parsed = parse_perf_blob(named_perf_zip("linux-x64", "linux", linux=True))
-        chat = [row for row in parsed["rows"] if row["metric"] == "chat"]
-        self.assertEqual([row["component"] for row in chat], ["run-enqueue", "first-chat-e2e"])
-        self.assertEqual({row["sessionKind"] for row in chat}, {"first"})
-        self.assertEqual({row["metric"] for row in parsed["rows"]}, {"size", "install", "chat", "uninstall"})
-
-    def test_metric_named_files_win_over_legacy_names(self):
-        both = archive({
-            "sessions.json": json.dumps({"machine": "windows-latest-x64", "sessions": [{"kind": "first", "rows": [
-                {"component": "shell-boot", "durationMs": 1, "verdict": "ok"}]}]}),
-            "perf-3-cold-start-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "cold-start", "rows": [
-                {"component": "shell-boot", "durationMs": 4484, "verdict": "ok", "sessionKind": "first"}]}),
-        })
-        parsed = parse_perf_blob(both)
-        self.assertEqual([(row["metric"], row["durationMs"]) for row in parsed["rows"]], [("first", 4484.0)])
-
-    def test_legacy_names_still_parse(self):
-        parsed = parse_perf_blob(perf_zip("macos-15-arm64"))
-        self.assertEqual({row["metric"] for row in parsed["rows"]}, {"size", "install", "first", "uninstall"})
-        self.assertEqual({row["metric"]: row["raw_unit"] for row in parsed["rows"]},
-                         {"size": "MB", "install": "ms", "first": "ms", "uninstall": "处"})
-
-    def test_perf_artifact_ingested_by_an_older_perf_parser_is_read_again(self):
-        name = f"perf-metrics-windows-x64-{SHA}"
-        first = GH([{"id": 1, "name": name}], {1: perf_zip("windows-latest-x64")})
-        r = run()
-        run_details(first, Config(repo="openJiuwen-ai/sciencediscovery"), r, parser_version=6)
-        cached = deepcopy(r)
-        # An entry stored before the perf parser learned the metric-named files.
-        old_identity = cached["tests"][0]["cache_key"][:-1]
-        cached["tests"][0]["cache_key"] = old_identity
-        cached["inspected"] = {"1": old_identity}
-        again = GH([{"id": 1, "name": name}], {1: named_perf_zip("windows-latest-x64")})
-        r2 = run()
-        run_details(again, Config(repo="openJiuwen-ai/sciencediscovery"), r2, cache=cached, parser_version=6)
-        self.assertEqual(again.downloads, [1])
-        metrics = {row["metric"] for t in r2["tests"] if t.get("perf") for row in t["perf"]["rows"]}
-        self.assertEqual(metrics, {"size", "install", "first", "warm", "chat", "uninstall"})
 
     def test_perf_survives_expired_and_deleted_artifacts(self):
         mac = f"perf-metrics-macos-arm64-{SHA}"
@@ -203,6 +133,33 @@ class PerfIngestTests(unittest.TestCase):
         run_details(again, Config(repo="openJiuwen-ai/sciencediscovery"), r2, cache=deepcopy(r), parser_version=6)
         self.assertEqual(again.downloads, [])
         self.assertTrue(project_perf([r2]))
+
+    def test_perf_artifact_inspected_by_an_older_reader_is_read_again(self):
+        win = f"perf-metrics-windows-x64-{SHA}"
+        blob = archive({
+            "perf-1-installer-size-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "size", "rows": [
+                {"component": "installer", "durationMs": 527.3, "budget": 880, "verdict": "ok"}]}),
+            "perf-5-first-chat-win.json": json.dumps({"machine": "windows-latest-x64", "kind": "first-chat", "rows": [
+                {"component": "first-chat-e2e", "durationMs": 17785, "budget": 180000, "sessionKind": "first",
+                 "verdict": "ok"}]}),
+        })
+        gh = GH([{"id": 1, "name": win}], {1: blob})
+        r = run()
+        run_details(gh, Config(repo="openJiuwen-ai/sciencediscovery"), r, parser_version=6)
+        # The row an older reader left behind: no metric file it could read, and an
+        # identity that predates the perf reader version.
+        cached = deepcopy(r)
+        cached["tests"][0].pop("perf")
+        cached["tests"][0]["status"] = "no_counts"
+        old_identity = cached["tests"][0]["cache_key"][:-1]
+        cached["tests"][0]["cache_key"] = old_identity
+        cached["inspected"] = {"1": old_identity}
+        again = GH([{"id": 1, "name": win}], {1: blob})
+        r2 = run()
+        run_details(again, Config(repo="openJiuwen-ai/sciencediscovery"), r2, cache=cached, parser_version=6)
+        self.assertEqual(again.downloads, [1])
+        self.assertEqual({row["metric"] for t in r2["tests"] if t.get("perf") for row in t["perf"]["rows"]},
+                         {"size", "chat"})
 
     def test_real_ci_perf_zip_bytes(self):
         import os

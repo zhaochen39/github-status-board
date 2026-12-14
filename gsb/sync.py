@@ -18,11 +18,12 @@ from .tagged import TaggedStore
 # 3: Real E2E metrics are reduced to public score summaries.
 PARSER_VERSION = 6
 # Separate from PARSER_VERSION: bumping the report parser would re-download huge
-# e2e-results ZIPs. Perf ingest only needs another look at desktop runs that
-# never attached perf-metrics-* (those artifact IDs were never in inspected).
-# 2: perf artifacts are named by metric (perf-<metric id>-<platform>.json), so
-# runs inspected while only the legacy names were readable are read again.
-PERF_INGEST_VERSION = 2
+# e2e-results ZIPs. This version advances when the perf artifact file contract
+# changes, so cached runs are inspected once with the new metric-file reader.
+# 3: runs already stamped at 2 were inspected while the metric-named files were
+# still unreadable, so they need one more pass now that perf artifacts carry the
+# perf reader version in their cache identity.
+PERF_INGEST_VERSION = 3
 PERF_BACKFILL_LIMIT = 40
 PERF_PENDING_SLOTS = 12
 

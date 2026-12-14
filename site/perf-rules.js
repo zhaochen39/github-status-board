@@ -23,7 +23,7 @@ function preferPerfDayRow(existing, candidate) {
  * Convert a stored CI value into the board display unit.
  *
  * Install rows keep durationMs/budget in milliseconds; PERF_METRICS unit is seconds.
- * perf-1-installer-size-*.json installer MB values are stuffed into durationMs (contract debt); the board
+ * size.json installer MB values are stuffed into durationMs (contract debt); the board
  * exposes that producer truth via row.raw_unit so this function prefers it when available.
  *
  * rawUnit (optional, from row.raw_unit): physical unit as written by the CI producer
