@@ -117,8 +117,7 @@ test('board grouping, drawer edits and reload retain browser fields', async ({pa
   await expect(page.locator('[data-ghfield="priority"]')).toBeVisible();
   await expect(page.locator('[data-ghfield="due"]')).toBeVisible();
   await expect(page.locator('[data-ghfield="assignees"]')).toBeVisible();
-  await page.locator('[data-dfield="iteration"]').fill('Sprint 8');
-  await page.locator('[data-dfield="iteration"]').press('Tab');
+  await expect(page.locator('[data-dfield="iteration"]')).toHaveCount(0);
   await page.locator('[data-dfield="note"]').fill('本地记录');
   await page.locator('[data-dfield="note"]').press('Tab');
   await page.locator('[data-baction="close-drawer"]').click();
@@ -138,7 +137,7 @@ test('board grouping, drawer edits and reload retain browser fields', async ({pa
   await expect(page.locator('#tab-prs .bcard[data-id="pr:3"]')).toContainText('P1');
   await page.locator('[data-tab="issues"]').click();
   await page.locator('[data-open="issue:1"]').click();
-  await expect(page.locator('[data-dfield="iteration"]')).toHaveValue('Sprint 8');
+  await expect(page.locator('[data-dfield="iteration"]')).toHaveCount(0);
   await expect(page.locator('[data-dfield="note"]')).toHaveValue('本地记录');
   await page.locator('[data-baction="close-drawer"]').click();
   await page.screenshot({path:shot('issue-board'),fullPage:true});
