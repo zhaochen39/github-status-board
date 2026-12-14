@@ -562,10 +562,11 @@ class Sync:
 
     @staticmethod
     def _rerun_evidence(row):
-        """True when the stored record already shows artifacts the run produced after it.
+        """True when the record already shows artifacts the run produced after it.
 
         An artifact created after the record's updated_at, or two artifacts under one
         name, means the run was rerun (or kept producing) and the record is stale.
+        rows() yields index rows, which carry no artifacts: pass the full record.
         """
         updated = row.get("updated_at") or ""
         names = {}
@@ -579,7 +580,26 @@ class Sync:
                 return True
         return any(count > 1 for count in names.values())
 
-    def sweep_reruns(self, hours=48, limit=25):
+    def _e2e_artifacts(self):
+        """Newest e2e artifact time and artifact count per run, read from one file.
+
+        A rerun of an old run leaves the stored record untouched, and reading every
+        history shard to look for it would cost thousands of file reads. The e2e
+        index already lists every e2e artifact with its run and creation time.
+        """
+        index = read_json(self.history.root / "site/data/e2e/index.json", {})
+        newest, counts = {}, {}
+        for record in index.get("records") or []:
+            run_id = record.get("run_id")
+            created = record.get("created_at") or ""
+            if not isinstance(run_id, int) or not created:
+                continue
+            counts[run_id] = counts.get(run_id, 0) + 1
+            if created > newest.get(run_id, ""):
+                newest[run_id] = created
+        return newest, counts
+
+    def sweep_reruns(self, hours=48, limit=25, evidence_hours=72):
         """Refresh runs whose stored record no longer matches what the run produced.
 
         A rerun keeps the run's creation time, so the created-time scan never sees
@@ -589,13 +609,19 @@ class Sync:
         and jobs.
         """
         cutoff = stamp(self.now - timedelta(hours=hours))
+        evidence_cutoff = stamp(self.now - timedelta(hours=evidence_hours))
+        newest, counts = self._e2e_artifacts()
         latest = {}
-        for _key, row in self.history.rows("runs"):
+        for key, row in self.history.rows("runs"):
             run_id = row.get("id")
             if not isinstance(run_id, int):
                 continue
             updated = row.get("updated_at") or ""
-            evidence = self._rerun_evidence(row)
+            evidence = counts.get(run_id, 0) > 1 or newest.get(run_id, "") > updated
+            if not evidence and updated >= evidence_cutoff:
+                # Only the record carries artifacts, and reading it stays bounded
+                # to the runs that changed recently.
+                evidence = self._rerun_evidence(self.history.get("runs", key) or {})
             if updated < cutoff and not evidence:
                 continue
             attempt = row.get("attempt") or 1
