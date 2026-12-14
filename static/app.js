@@ -4165,21 +4165,26 @@
     const filteredRuns = allRuns.filter((r) => r.machine === view.machine && (view.gate === 'all' || r.gate === view.gate))
       .sort((a, b) => a.day.localeCompare(b.day) || (Date.parse(a.created_at) || 0) - (Date.parse(b.created_at) || 0));
 
-    // Build continuous day axis (last 7 or 14 days from latest run day)
+    // Build continuous day axis: the last 7 or 14 days ending today, so a day
+    // without a run still gets its card and fills in once the gate reports.
     const range = view.range === 7 ? 7 : 14;
     const runByDay = new Map();
     for (const r of filteredRuns) if (r.day) runByDay.set(r.day, r);
     const sortedDays = [...runByDay.keys()].sort();
     const lastDay = sortedDays.at(-1) || '';
+    const today = scoreDay(new Date().toISOString()) || '';
+    const endDay = [lastDay, today].filter(Boolean).sort().at(-1) || '';
     const visibleDays = [];
-    if (lastDay) {
-      const endTs = Date.parse(`${lastDay}T00:00:00Z`);
+    if (endDay) {
+      const endTs = Date.parse(`${endDay}T00:00:00Z`);
       for (let i = range - 1; i >= 0; i--) {
         visibleDays.push(new Date(endTs - i * 86400000).toISOString().slice(0, 10));
       }
     }
-    if (!visibleDays.includes(view.day)) view.day = lastDay;
+    if (!visibleDays.includes(view.day)) view.day = lastDay || endDay;
     const activeDay = view.day;
+    // A day the gate has not reported yet: every value reads as a placeholder.
+    const noRun = !runByDay.has(activeDay);
 
     // Collect all components per metric across the visible runs of this machine
     const compIndex = new Map(); // metric -> Map(comp -> Map(day -> row))
@@ -4281,7 +4286,7 @@
       const dayRows = comps.map((c) => rowAt(m.key, c, activeDay));
       const measuredCnt = dayRows.filter((r) => r && ((r.durationMs != null && Number.isFinite(Number(r.durationMs))) || ['ok', 'hang', 'regression'].includes(String(r.verdict || '').toLowerCase()))).length;
       const skippedCnt = dayRows.filter((r) => r && String(r.verdict || '').toLowerCase() === 'skipped').length;
-      const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtRow(firstRow, m.unit) : '未测量';
+      const mainVal = hangCnt ? `${hangCnt} HANG` : regCnt ? `${regCnt} REG` : firstRow ? perfFmtRow(firstRow, m.unit) : noRun ? '—' : '未测量';
       const tone = st === 'hang' || st === 'reg2' ? 'bad' : st === 'reg1' ? 'warn' : st === 'ok' ? 'good' : 'empty';
       const daySts = visibleDays.map((_, i) => metricStatusAt(m.key, i));
       const budgetTxt = firstRow?.budget != null ? perfFmtBudget(firstRow.budget, m.unit, firstRow.raw_unit) : null;
@@ -4317,7 +4322,7 @@
           <div class="e2eg-row-top">${badgeHtml}<code class="e2eg-row-title">${esc(c)}</code></div>
           <div class="perf-row-spark">${sparkHtml(daySts)}</div>
         </div>
-        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(perfFmtRow(r, activeMetric.unit))}</span><span class="e2eg-row-action">${budgetTxt ? `预算 ${esc(budgetTxt)}` : '详情 ›'}</span></div>
+        <div class="e2eg-row-right"><span class="e2eg-row-metric">${esc(noRun ? '—' : perfFmtRow(r, activeMetric.unit))}</span><span class="e2eg-row-action">${budgetTxt ? `预算 ${esc(budgetTxt)}` : '详情 ›'}</span></div>
       </button>`;
     }).join('') : empty('该指标暂无组件数据');
 
@@ -4333,7 +4338,7 @@
       const noteText = r?.note || pts.findLast((p) => p.note)?.note || '';
       const ratioText = (r?.durationMs != null && Number(budgetVal) > 0) ? `${((Number(r.durationMs) / Number(budgetVal)) * 100).toFixed(1)}%` : '—';
       const skipLbl = st === 'none' ? perfSkipLabel(r) : null;
-      const statusLbl = st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : (skipLbl || '未测量');
+      const statusLbl = noRun ? '—' : st === 'hang' ? 'HANG 阻断' : st === 'reg2' ? 'REG 两连击' : st === 'reg1' ? 'REG 首跑预警' : st === 'ok' ? '通过' : (skipLbl || '未测量');
       const badgeHtml = skipLbl ? badge(skipLbl, '') : perfBadge(st);
       const rawUnit = r?.raw_unit ?? pts.findLast((p) => p.value != null || p.budget != null)?.raw_unit ?? null;
       const displayPts = perfDisplayPoints(pts, activeMetric.unit, rawUnit);
@@ -4346,7 +4351,7 @@
         </div>
         ${noteText && st !== 'ok' ? `<div class="ngw-diag ${st === 'hang' || st === 'reg2' ? 'bad' : 'warn'}"><strong>异常说明：</strong>${esc(noteText)}</div>` : ''}
         <div class="e2eg-kpis">
-          <div class="e2eg-kpi"><span>${esc(activeDay)} 实测</span><strong>${esc(perfFmtRow(r, activeMetric.unit))}</strong></div>
+          <div class="e2eg-kpi"><span>${esc(activeDay)} 实测</span><strong>${esc(noRun ? '—' : perfFmtRow(r, activeMetric.unit))}</strong></div>
           <div class="e2eg-kpi"><span>预算上限</span><strong>${budgetTxt ? esc(budgetTxt) : '—'}</strong></div>
           <div class="e2eg-kpi"><span>预算占用率</span><strong>${esc(ratioText)}</strong></div>
           <div class="e2eg-kpi"><span>判定状态</span><strong>${esc(statusLbl)}</strong></div>
