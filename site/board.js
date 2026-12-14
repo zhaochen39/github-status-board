@@ -463,7 +463,6 @@
       <div class="field-grid">
         <label>状态<select data-dfield="status">${opts(d.fields.status.options, i.status, '未分类')}</select></label>
         ${i.kind === 'issue' ? '' : `<label>优先级<select data-dfield="priority">${opts((d.fields.priority.options || []).map((o) => ({ ...o, label: priorityOptLabel(o.name, o.label) })), i.priority, '无')}</select></label>`}
-        <label>迭代<input data-dfield="iteration" list="iteration-list-d" value="${esc(i.iteration || '')}" placeholder="如 2026-W39"><datalist id="iteration-list-d">${(d.facets.iterations || []).map((x) => `<option value="${esc(x)}">`).join('')}</datalist></label>
         <label class="wide">备注<textarea data-dfield="note" rows="2" placeholder="只保存在本浏览器">${esc(i.note || '')}</textarea></label>
       </div>
       ${i.kind === 'issue' ? (() => {
