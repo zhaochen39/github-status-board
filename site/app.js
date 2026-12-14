@@ -4173,7 +4173,13 @@
     const sortedDays = [...runByDay.keys()].sort();
     const lastDay = sortedDays.at(-1) || '';
     const today = scoreDay(new Date().toISOString()) || '';
-    const endDay = [lastDay, today].filter(Boolean).sort().at(-1) || '';
+    const gapDays = lastDay && today
+      ? Math.round((Date.parse(`${today}T00:00:00Z`) - Date.parse(`${lastDay}T00:00:00Z`)) / 86400000)
+      : 0;
+    // End the axis on today while the latest run is still inside the window, so a
+    // day the gate has not reported yet gets its card. Stale data keeps its own
+    // window instead of sliding out of it.
+    const endDay = today && gapDays <= range - 1 ? [lastDay, today].filter(Boolean).sort().at(-1) || '' : lastDay;
     const visibleDays = [];
     if (endDay) {
       const endTs = Date.parse(`${endDay}T00:00:00Z`);
